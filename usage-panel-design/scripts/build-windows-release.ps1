@@ -39,6 +39,14 @@ try {
   $env:SUB2API_UPDATE_MANIFEST = Join-Path $releaseFolder 'latest.json'
   & cargo test --locked --manifest-path src-tauri/Cargo.toml --test updater_signature -- --ignored
   if ($LASTEXITCODE -ne 0) { throw 'Release signature verification failed' }
+  & node scripts/prepare-update-release.mjs --gitee ChordSun/sub2api-usage-widget
+  if ($LASTEXITCODE -ne 0) { throw 'Gitee release preparation failed' }
+  $mirrorFolder = Join-Path $projectRoot ('release-gitee\v' + $releaseConfig.version)
+  $env:SUB2API_UPDATE_MANIFEST = Join-Path $mirrorFolder 'latest.json'
+  $env:SUB2API_UPDATE_INSTALLER = Join-Path $mirrorFolder ('Sub2API-Usage_' + $releaseConfig.version + '_x64-setup.exe')
+  $env:SUB2API_UPDATE_PORTABLE = Join-Path $mirrorFolder ('Sub2API-Usage_' + $releaseConfig.version + '_x64-portable.exe')
+  & cargo test --locked --manifest-path src-tauri/Cargo.toml --test updater_signature -- --ignored
+  if ($LASTEXITCODE -ne 0) { throw 'Gitee release signature verification failed' }
 } finally {
   $env:TAURI_SIGNING_PRIVATE_KEY = $previousKey
   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $previousPassword

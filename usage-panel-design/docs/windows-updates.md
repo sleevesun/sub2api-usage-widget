@@ -15,7 +15,7 @@ must be writable. For the first transition from an older portable client, exit i
 and manually replace its EXE with the new portable build to avoid running NSIS.
 The update source must remain publicly downloadable without
 an embedded GitHub token. A machine that cannot reach GitHub may fail to check
-or download updates; changing download hosting later needs a deliberate migration.
+or download updates with the GitHub-only releases through v0.4.4. New builds check the Gitee manifest first and use the GitHub endpoint as fallback for manifest discovery.
 
 ## Signing material
 
@@ -107,3 +107,9 @@ restart at the original path and cleanup of the temporary backup. macOS and Linu
 distribution require their own build/signing/platform entries.
 The existing macOS workflow remains available for manual artifact builds and
 does not publish or change stable Releases.
+
+## Gitee mirror
+
+After signing both Windows artifacts, run `node scripts/prepare-update-release.mjs --gitee ChordSun/sub2api-usage-widget` from the app directory. This prepares `release-gitee/vVERSION/` with the same signed binaries, their signatures, a Gitee-specific manifest, and matching checksums. Upload the binaries under the matching Gitee `vVERSION` release. Verify both downloads and then publish the mirror manifest at the branch path used by the client.
+
+Windows packaging prepares and verifies both sets of artifacts. Publish the Gitee manifest last at `https://gitee.com/ChordSun/sub2api-usage-widget/raw/main/latest.json`. Keep this file in place when synchronizing the source repository.

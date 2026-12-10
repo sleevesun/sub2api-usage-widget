@@ -1,3 +1,4 @@
+import ModelLogo from './ModelLogo.jsx';
 import { useEffect, useRef, useState } from "react";
 import { ArrowClockwise, ArrowSquareOut, ArrowsOut, CaretDown, ChartBar, Coins, GridFour, Lightning, SortDescending, Trophy, X } from "@phosphor-icons/react";
 import { numeric, scored, keyOf, scoreText, costText, timeText, modelName, modelParts, dateText, matrixModels, rankRows, effortColumns, scoreHeatmap, resolveRadarSelection } from "./radarBench.js";
@@ -50,7 +51,7 @@ function Matrix({ snapshot, selected, onSelect, order, onOrder, mode, onMode }) 
         <tbody>{models.map((model) => {
           const parts = modelParts(model);
           return <tr key={model}>
-            <th scope="row"><strong>{parts.name}</strong><span>{parts.generation}</span></th>
+            <th scope="row"><strong>{parts.name}</strong><span><ModelLogo name={model}/>{parts.generation}</span></th>
             {columns.map((effort) => {
               const key = `${model}/${effort}`, row = cells.get(key), valid = scored(row);
               if (unsupported.has(key)) return <td key={key}><div className="crp-unsupported" aria-label={`${modelName(model)} ${effort}：无此档位`}><span>—</span><small>无此档位</small></div></td>;
@@ -83,7 +84,7 @@ function Rankings({ rows, onlyAbove90, selected, onSelect }) {
         <header><div className="crp-board-title"><Icon size={15} /><h3>{board.title}</h3><span>TOP 5</span></div><p>{board.subtitle}</p></header>
         <ol>{ranked.map((row, index) => <li key={keyOf(row)}><button type="button" className="crp-rank-item" data-rank-type={board.type} data-model={row.model} data-effort={row.effort} aria-pressed={selected === keyOf(row)} onClick={() => onSelect(row)}>
           <span className={`crp-rank-number${index === 0 ? " is-first" : ""}`}>{index + 1}</span>
-          <span className="crp-rank-copy"><strong>{modelName(row.model)}</strong><span className="crp-rank-subline"><span className="crp-effort">{row.effort.toUpperCase()}</span><small>{board.type === "value" ? timeText(row) : board.type === "speed" ? costText(row.cost_usd) : `${costText(row.cost_usd)} · ${timeText(row)}`}</small></span></span>
+          <span className="crp-rank-copy"><strong><ModelLogo name={row.model}/>{modelName(row.model)}</strong><span className="crp-rank-subline"><span className="crp-effort">{row.effort.toUpperCase()}</span><small>{board.type === "value" ? timeText(row) : board.type === "speed" ? costText(row.cost_usd) : `${costText(row.cost_usd)} · ${timeText(row)}`}</small></span></span>
           <span className="crp-rank-value"><strong>{scoreText(row.score150)}<small> 分</small></strong>{board.type !== "score" && <span>{board.type === "value" ? costText(row.cost_usd) : timeText(row)}</span>}</span>
         </button></li>)}</ol>
         {!ranked.length && <p className="crp-board-empty">{onlyAbove90 ? "暂无智商 > 90 的有效数据" : "暂无有效数据"}</p>}

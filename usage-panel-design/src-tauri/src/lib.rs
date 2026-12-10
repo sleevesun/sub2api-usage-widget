@@ -1,6 +1,7 @@
 mod codex_radar;
 mod orb_drag;
 mod portable_update;
+mod public_feeds;
 mod local_tps;
 
 use keyring::{Entry, Error as KeyringError};
@@ -363,7 +364,8 @@ async fn request_usage_with_credentials(credentials: Credentials) -> Result<Usag
 }
 
 async fn request_usage_at_url(credentials: Credentials, url: &str) -> Result<UsageEnvelope, String> {
-    let response = reqwest::Client::new()
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    let response = CLIENT
         .get(url)
         .bearer_auth(credentials.api_key)
         .timeout(Duration::from_secs(15))
@@ -770,6 +772,8 @@ pub fn run() {
             clear_api_key_override,
             set_refresh_interval,
             set_notification_enabled,
+            public_feeds::read_public_feed,
+            public_feeds::open_feed_link,
             codex_radar::fetch_codex_radar_snapshot,
             codex_radar::open_codex_radar_homepage,
             fetch_model_usage,

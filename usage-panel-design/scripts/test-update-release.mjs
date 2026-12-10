@@ -52,6 +52,17 @@ try {
     const [hash, filename] = line.split("  ");
     assert.equal(createHash("sha256").update(await readFile(path.join(out, filename))).digest("hex"), hash);
   }
+  const mirror = await prepareUpdateRelease({ root, publishedAt: input.publishedAt, giteeRepository: "example/widget" });
+  assert.notEqual(mirror, out);
+  const gitee = JSON.parse(await readFile(path.join(mirror, "latest.json"), "utf8"));
+  for (const [platform, original] of Object.entries(release.platforms)) {
+    const filename = path.basename(new URL(original.url).pathname);
+    assert.equal(gitee.platforms[platform].url, `https://gitee.com/example/widget/releases/download/v0.4.0/${filename}`);
+    assert.equal(gitee.platforms[platform].signature, original.signature);
+    assert.deepEqual(await readFile(path.join(out, filename)), await readFile(path.join(mirror, filename)));
+  }
+  assert.deepEqual(JSON.parse(await readFile(path.join(out, "latest.json"), "utf8")), release);
+  await assert.rejects(prepareUpdateRelease({ root, giteeRepository: "../widget" }), /Gitee repository/);
   await writeFile(path.join(root, "package.json"), JSON.stringify({ version: "0.3.0" }));
   await assert.rejects(prepareUpdateRelease({ root }), /versions must match/);
 } finally {

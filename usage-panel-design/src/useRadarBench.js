@@ -1,19 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createRadarLoader } from "./radarBench.js";
+import { createRadarLoader, normalizeRadarSnapshot } from "./radarBench.js";
 import { readRadarSnapshot } from "./radarBenchTransport.js";
 
-let lastSnapshot = null;
+import { restorePublic, storePublic } from './publicSnapshot.js';
+
+
+const radarKey = '/codex-radar';
+function cachedRadar() {
+  const saved = restorePublic(radarKey);
+  try { return saved ? {...normalizeRadarSnapshot(saved.data), status:'cached'} : null; }
+  catch { return null; }
+}
+let lastSnapshot = cachedRadar();
+let lastReadAt = 0;
+async function readRadar(force) {
+  if (!force && lastSnapshot && Date.now() - lastReadAt < 60000) return lastSnapshot;
+  const data = normalizeRadarSnapshot(await readRadarSnapshot(force));
+  if (data.status !== 'stale') {
+    lastReadAt = Date.now();
+    lastSnapshot = data;
+    storePublic(radarKey, {data, time:lastReadAt});
+  }
+  return data;
+}
+export function warmRadar() { return readRadar(false).catch(() => {}); }
 
 export default function useRadarBench({ enabled, refreshMinutes = 10 }) {
   const [state, setState] = useState(() => ({ snapshot: lastSnapshot, loading: enabled && !lastSnapshot, error: null }));
   const loader = useRef(null);
-  if (!loader.current) loader.current = createRadarLoader(readRadarSnapshot, lastSnapshot);
+  if (!loader.current) loader.current = createRadarLoader(readRadar, lastSnapshot);
   const mounted = useRef(false);
   const refresh = useCallback((force = true) => {
     if (!enabled || !mounted.current) return Promise.resolve();
     return loader.current.load(force, (next) => {
       if (!mounted.current) return;
-      if (next.snapshot) lastSnapshot = next.snapshot;
       setState(next);
     });
   }, [enabled]);

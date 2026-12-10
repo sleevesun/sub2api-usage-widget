@@ -4,28 +4,33 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 
 const repository = "sleevesun/sub2api-usage-widget";
-export function createUpdateManifest({ version, tag = `v${version}`, signature, portableSignature, notes, publishedAt = new Date().toISOString() }) {
+export function createUpdateManifest({ version, tag = `v${version}`, signature, portableSignature, notes, giteeRepository, publishedAt = new Date().toISOString() }) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid stable version");
   if (tag !== `v${version}`) throw new Error("Release tag must match the app version");
   if (typeof signature !== "string" || !signature.trim()) throw new Error("Installer signature is required");
   if (typeof portableSignature !== "string" || !portableSignature.trim()) throw new Error("Portable signature is required");
   if (!Number.isFinite(Date.parse(publishedAt))) throw new Error("Invalid publication date");
+  let base = `https://github.com/${repository}`;
+  if (giteeRepository !== undefined) {
+    if (typeof giteeRepository !== "string" || !/^[\w-]+\/[\w-][\w.-]*$/.test(giteeRepository)) throw new Error("Invalid Gitee repository (expected owner/repo)");
+    base = `https://gitee.com/${giteeRepository}`;
+  }
   return {
     version, notes: notes ?? "", pub_date: new Date(publishedAt).toISOString(),
     platforms: {
       "windows-x86_64": {
         signature: signature.trim(),
-        url: `https://github.com/${repository}/releases/download/${tag}/Sub2API-Usage_${version}_x64-setup.exe`,
+        url: `${base}/releases/download/${tag}/Sub2API-Usage_${version}_x64-setup.exe`,
       },
       "windows-x86_64-portable": {
         signature: portableSignature.trim(),
-        url: `https://github.com/${repository}/releases/download/${tag}/Sub2API-Usage_${version}_x64-portable.exe`,
+        url: `${base}/releases/download/${tag}/Sub2API-Usage_${version}_x64-portable.exe`,
       },
     },
   };
 }
 
-export async function prepareUpdateRelease({ root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), publishedAt, outputDirectory } = {}) {
+export async function prepareUpdateRelease({ root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), publishedAt, outputDirectory, giteeRepository } = {}) {
   const config = JSON.parse(await readFile(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
   const packageInfo = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const cargo = await readFile(path.join(root, "src-tauri/Cargo.toml"), "utf8");
@@ -39,8 +44,8 @@ export async function prepareUpdateRelease({ root = path.resolve(path.dirname(fi
   const signature = await readFile(`${source}.sig`, "utf8");
   const portableSignature = await readFile(`${portableSource}.sig`, "utf8");
   const notes = await readFile(path.join(root, `docs/releases/v${version}.md`), "utf8");
-  const manifest = createUpdateManifest({ version, signature, portableSignature, notes, publishedAt, tag: process.env.RELEASE_TAG || `v${version}` });
-  const out = outputDirectory ? path.resolve(root, outputDirectory) : path.join(root, "release", `v${version}`);
+  const manifest = createUpdateManifest({ version, signature, portableSignature, notes, publishedAt, giteeRepository, tag: process.env.RELEASE_TAG || `v${version}` });
+  const out = outputDirectory ? path.resolve(root, outputDirectory) : path.join(root, giteeRepository ? "release-gitee" : "release", `v${version}`);
   await mkdir(out, { recursive: true });
   const filename = `Sub2API-Usage_${version}_x64-setup.exe`;
   const portable = `Sub2API-Usage_${version}_x64-portable.exe`;
@@ -56,6 +61,6 @@ export async function prepareUpdateRelease({ root = path.resolve(path.dirname(fi
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  prepareUpdateRelease({ outputDirectory: process.argv[2] }).then((out) => console.log(`Prepared signed Windows release: ${out}`))
+  prepareUpdateRelease(process.argv[2] === "--gitee" ? { giteeRepository: process.argv[3] ?? "" } : { outputDirectory: process.argv[2] }).then((out) => console.log(`Prepared signed Windows release: ${out}`))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });
 }

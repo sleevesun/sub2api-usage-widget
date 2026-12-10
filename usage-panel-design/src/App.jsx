@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { gsap } from "gsap";
 import {
   ArrowClockwise,
+  Newspaper,
+  Ticket,
   CaretDown,
   ChartBar,
   CheckCircle,
@@ -39,8 +41,10 @@ import {
   startOrbDragging,
 } from "./tauriBridge";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import PublicPanel from './PublicPanel.jsx';
+import './publicPanel.css';
 import RadarBench from "./RadarBench.jsx";
-import useRadarBench from "./useRadarBench";
+import useRadarBench, { warmRadar } from "./useRadarBench";
 import OrbVisual, { describeOrb } from "./OrbVisual.jsx";
 import { createOrbDragHandlers } from "./orbDrag.js";
 import WindowResizeHandles from "./WindowResizeHandles.jsx";
@@ -51,6 +55,8 @@ import { normalizeModelStats } from "./modelUsage.js";
 import { createPreviewUsage } from "./previewUsage.js";
 import ModelUsage from "./ModelUsage.jsx";
 import AppUpdatePanel, { AppUpdateNotice, AppUpdateSettingsButton } from "./AppUpdatePanel.jsx";
+import { warmPublicPage } from './usePublicFeed.js';
+const warmPage = id => id === 'radar' ? warmRadar() : warmPublicPage(id);
 import useAppUpdates from "./useAppUpdates.js";
 
 export { buildTrendSeries } from "./usagePeriod.js";
@@ -340,7 +346,7 @@ function TrendChart({ series, mode, unit }) {
   );
 }
 
-function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey, bench, nowMs, native, modelRevision }) {
+function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey, nowMs, native, modelRevision }) {
   const money = (value, digits) => formatMoney(value, digits, usage.unit);
   const usedPercent = usage.quota.limit > 0
     ? (usage.quota.used / usage.quota.limit) * 100
@@ -407,7 +413,7 @@ function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey,
         />
       </section>
 
-      <RadarBench bench={bench} nowMs={nowMs} />
+
 
       <section className="data-section trend-section" aria-labelledby="trend-title">
         <div className="section-heading">
@@ -834,7 +840,12 @@ function OrbWindow({ usage, hasUsage, error, onOpenMain }) {
 }
 
 
+const sections = [
+  ['usage', '用量', Wallet], ['models', 'AIHOT模型榜', ChartBar], ['radar', 'Codex Radar', Pulse],
+  ['gemini', 'Gemini 雷达', Sun], ['daily', 'AI 日报', Newspaper], ['offers', 'Token 羊毛', Ticket],
+];
 export default function App() {
+  const [page, setPage] = useState('usage');
   const rootRef = useRef(null);
   const refreshIconRef = useRef(null);
   const spinTweenRef = useRef(null);
@@ -869,6 +880,7 @@ export default function App() {
     return savedName ? { ...initial, keyName: savedName } : initial;
   });
   const usageRef = useRef(usage);
+  const lastAppliedAt = useRef(0);
   const [sourceInfo, setSourceInfo] = useState({
     baseUrl: runningInTauri ? null : "https://sub2api.example.com",
     providerName: runningInTauri ? null : "浏览器预览",
@@ -891,7 +903,18 @@ export default function App() {
     try { return runningInTauri && getCurrentWindow().label === "orb"; }
     catch { return false; }
   })();
-  const bench = useRadarBench({ enabled: !isOrbWindow, refreshMinutes: sourceInfo.refreshMinutes });
+  const bench = useRadarBench({ enabled: !isOrbWindow && page === 'radar', refreshMinutes: sourceInfo.refreshMinutes });
+  useEffect(() => {
+    if (isOrbWindow) return;
+    let canceled = false;
+    const timer = setTimeout(async () => {
+      for (const id of ['models','daily','radar','offers','gemini']) {
+        if (canceled || document.hidden) break;
+        await warmPage(id);
+      }
+    }, 700);
+    return () => { canceled = true; clearTimeout(timer); };
+  }, [isOrbWindow]);
   const updater = useAppUpdates({ enabled: !isOrbWindow });
 
   const replaceUsage = (updater) => {
@@ -905,6 +928,7 @@ export default function App() {
   const applyEnvelope = (envelope) => {
     if (!envelope) return;
     const next = normalizeEnvelope(envelope, usageRef.current);
+    lastAppliedAt.current = next.fetchedAtMs;
     replaceUsage(next);
     const nextKeyState = updateKeyResetState(keyResetRef.current, next, next.fetchedAtMs);
     keyResetRef.current = nextKeyState;
@@ -947,16 +971,11 @@ export default function App() {
         else unlistenCallbacks.push(stopSettings);
       }
 
-      if (isOrbWindow) {
-        try {
-          const initial = await loadInitialUsage(getCachedUsage, refreshUsage);
-          if (!disposed) applyEnvelope(initial);
-        } catch (message) {
-          if (!disposed) setError(String(message));
-        }
-        return;
-      }
-
+      // Start the account read independently of preferences and notification permission.
+      void loadInitialUsage(getCachedUsage, refreshUsage).then(initial => {
+        if (!disposed && initial && !(lastAppliedAt.current > initial.fetchedAtMs)) applyEnvelope(initial);
+      }).catch(message => { if (!disposed) setError(String(message)); });
+      if (isOrbWindow) return;
       try {
         const savedInterval = Number(localStorage.getItem("sub2api-refresh-minutes"));
         const savedNotifications = localStorage.getItem("sub2api-notifications") === "true";
@@ -965,8 +984,7 @@ export default function App() {
 
         const info = await getSourceInfo();
         if (!disposed) setSourceInfo(info);
-        const initial = await loadInitialUsage(getCachedUsage, refreshUsage);
-        if (!disposed) applyEnvelope(initial);
+
         if (!info.keyConfigured && !disposed) setSettingsOpen(true);
       } catch (message) {
         if (!disposed) setError(String(message));
@@ -1006,7 +1024,7 @@ export default function App() {
 
   const refresh = async () => {
     if (refreshing) return;
-    void bench.refresh();
+
     setRefreshing(true);
     setError(null);
     if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1015,7 +1033,7 @@ export default function App() {
     try {
       if (runningInTauri) applyEnvelope(await refreshUsage());
       else {
-        await new Promise((resolve) => window.setTimeout(resolve, 450));
+
         applyEnvelope({ fetchedAtMs: Date.now(), usage: createPreviewUsage() });
       }
     } catch (message) {
@@ -1097,8 +1115,8 @@ export default function App() {
         <WindowResizeHandles />
         <WindowHeader>
           <div className="brand-copy">
-            <h1>用量</h1>
-            <span className={error ? "is-error" : ""}>{serviceLabel}</span>
+            <h1>{sections.find(([id]) => id === page)[1]}</h1>
+            <span className={page === "usage" && error ? "is-error" : ""}>{page === 'usage' ? serviceLabel : '公开数据'}</span>
           </div>
           <div className="header-actions" data-no-window-drag>
             <div className="theme-toggle" role="group" aria-label="外观">
@@ -1106,9 +1124,9 @@ export default function App() {
               <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}>浅</button>
               <button type="button" aria-pressed={theme === "dark"} onClick={() => setTheme("dark")}>深</button>
             </div>
-            <IconButton label="刷新用量" onClick={refresh} active={refreshing}>
+            {page === "usage" && <IconButton label="刷新用量" onClick={refresh} active={refreshing}>
               <span ref={refreshIconRef} className="refresh-icon"><ArrowClockwise size={18} /></span>
-            </IconButton>
+            </IconButton>}
             <AppUpdateSettingsButton updater={updater} onOpen={(section) => setSettingsOpen(section)} />
             <IconButton
               label="收起面板"
@@ -1120,7 +1138,9 @@ export default function App() {
           </div>
         </WindowHeader>
 
-        <div className="key-selector">
+        <AppUpdateNotice updater={updater} onOpen={() => setSettingsOpen("updates")} />
+        <div className="navigation-shell"><div className="workspace-body">
+        {page === 'usage' && <><div className="key-selector">
           <button type="button" aria-label="配置 API Key" onClick={() => setSettingsOpen(true)}>
             <span className="key-monogram">{monogram}</span>
             <span className="selector-copy">
@@ -1134,23 +1154,26 @@ export default function App() {
         <nav className="tabs" aria-label="用量视图">
           <button className={tab === "overview" ? "is-active" : ""} type="button" onClick={() => setTab("overview")}>概览</button>
           <button className={tab === "keys" ? "is-active" : ""} type="button" onClick={() => setTab("keys")}>API Key</button>
-        </nav>
-        <AppUpdateNotice updater={updater} onOpen={() => setSettingsOpen("updates")} />
+        </nav></>}
 
         <div className="content-scroll">
-          {!hasUsage && !error && <LoadingView />}
+          {page === 'radar' && <RadarBench bench={bench} nowMs={nowMs} />}
+          {['models','gemini','daily','offers'].includes(page) && <PublicPanel page={page} />}
+          {page === 'usage' && <>{!hasUsage && !error && <LoadingView />}
           {!hasUsage && error && <ErrorView message={error} onRetry={refresh} onConfigure={() => setSettingsOpen(true)} />}
           {hasUsage && tab === "overview" && (
-            <UsageOverview usage={usage} warning={error} trendMode={trendMode} onTrendModeChange={setTrendMode} todayKey={todayKey} bench={bench} nowMs={nowMs}
+            <UsageOverview usage={usage} warning={error} trendMode={trendMode} onTrendModeChange={setTrendMode} todayKey={todayKey} nowMs={nowMs}
               native={runningInTauri} modelRevision={`${usage.fetchedAtMs}:${sourceInfo.baseUrl}:${sourceInfo.keySource}`} />
           )}
-          {hasUsage && tab === "keys" && <KeysView usage={usage} resetState={keyResetState} nowMs={nowMs} />}
+          {hasUsage && tab === "keys" && <KeysView usage={usage} resetState={keyResetState} nowMs={nowMs} />}</>}
         </div>
 
-        <footer className="app-footer">
+        {page === "usage" && <footer className="app-footer">
           <span>每 {sourceInfo.refreshMinutes ?? 10} 分钟自动刷新</span>
           <span>更新于 {lastUpdated}</span>
-        </footer>
+        </footer>}</div>
+        <nav className="app-nav" aria-label="主导航">{sections.map(([id,name,Icon]) => <button type="button" key={id} onPointerEnter={() => void warmPage(id)} onFocus={() => void warmPage(id)} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}><Icon size={17}/><span>{name}</span></button>)}</nav>
+        </div>
 
         {settingsOpen && (
           <SettingsPanel

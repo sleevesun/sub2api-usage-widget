@@ -34,6 +34,40 @@ pub(crate) async fn install_portable_update(
     }
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn allowed_portable_url(config: &serde_json::Value, version: &str, url: &str) -> bool {
+    let asset = format!("/releases/download/v{version}/Sub2API-Usage_{version}_x64-portable.exe");
+    if url == format!("https://github.com/sleevesun/sub2api-usage-widget{asset}") {
+        return true;
+    }
+    config["endpoints"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).any(|endpoint| {
+        let Some(rest) = endpoint.strip_prefix("https://gitee.com/") else { return false; };
+        let mut parts = rest.split('/');
+        matches!((parts.next(), parts.next(), parts.next()), (Some(owner), Some(repo), Some("raw"))
+            if url == format!("https://gitee.com/{owner}/{repo}{asset}"))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn gitee_portable_url_requires_configured_owner_repository_and_version() {
+    let cfg =
+        serde_json::json!({"endpoints":["https://gitee.com/team/widget/raw/main/latest.json"]});
+    let url = "https://gitee.com/team/widget/releases/download/v0.4.0/Sub2API-Usage_0.4.0_x64-portable.exe";
+    assert!(allowed_portable_url(&cfg, "0.4.0", url));
+    assert!(!allowed_portable_url(&cfg, "0.4.1", url));
+    assert!(!allowed_portable_url(
+        &cfg,
+        "0.4.0",
+        &url.replace("team/", "another/")
+    ));
+    assert!(!allowed_portable_url(
+        &serde_json::Value::Null,
+        "0.4.0",
+        url
+    ));
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 async fn install(
     app: &AppHandle,
@@ -47,7 +81,12 @@ async fn install(
     let _lock = INSTALL.try_lock().map_err(|_| "正在更新，请稍候。")?;
     let executable =
         tauri::process::current_binary(&app.env()).map_err(|_| "无法读取当前程序路径。")?;
-    let expected_url = format!("https://github.com/sleevesun/sub2api-usage-widget/releases/download/v{version}/Sub2API-Usage_{version}_x64-portable.exe");
+    let updater_config = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .ok_or("缺少更新源配置。")?;
     let mut update = app
         .updater_builder()
         .target("windows-x86_64-portable")
@@ -57,7 +96,10 @@ async fn install(
         .check()
         .await
         .map_err(|_| "无法获取签名的绿色版更新，请稍后重试。")?
-        .filter(|update| update.version == version && update.download_url.as_str() == expected_url)
+        .filter(|update| {
+            update.version == version
+                && allowed_portable_url(updater_config, version, update.download_url.as_str())
+        })
         .ok_or("更新版本已变化或缺少绿色版，请重新检查更新。")?;
     update.timeout = Some(Duration::from_secs(180));
     let mut started = false;

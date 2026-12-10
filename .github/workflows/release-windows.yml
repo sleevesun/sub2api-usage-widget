@@ -104,6 +104,13 @@ jobs:
           path: usage-panel-design/release/v*/*
           if-no-files-found: error
           retention-days: 30
+      - name: Save signed Gitee mirror artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Sub2API-Usage-Windows-Gitee
+          path: usage-panel-design/release-gitee/v*/*
+          if-no-files-found: error
+          retention-days: 30
       - name: Refuse changes to an already published release
         if: startsWith(github.ref, 'refs/tags/v')
         env:

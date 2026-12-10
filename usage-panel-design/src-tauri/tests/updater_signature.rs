@@ -29,9 +29,14 @@ fn signed_release_matches_embedded_key_and_rejects_tampering() {
     ] {
         let path = env::var(env_var).expect("provide the signed asset path");
         let version = &release.version;
-        assert_eq!(release.download_url(platform).unwrap().as_str(), format!(
-            "https://github.com/sleevesun/sub2api-usage-widget/releases/download/v{version}/Sub2API-Usage_{version}_x64-{suffix}.exe"
-        ));
+        let asset =
+            format!("/releases/download/v{version}/Sub2API-Usage_{version}_x64-{suffix}.exe");
+        let url = release.download_url(platform).unwrap();
+        assert!(
+            url.as_str() == format!("https://github.com/sleevesun/sub2api-usage-widget{asset}")
+                || url.as_str()
+                    == format!("https://gitee.com/ChordSun/sub2api-usage-widget{asset}")
+        );
         let signature_text = String::from_utf8(
             STANDARD
                 .decode(release.signature(platform).unwrap())

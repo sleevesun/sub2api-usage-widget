@@ -1,3 +1,4 @@
+import ModelLogo from './ModelLogo.jsx';
 import useModelUsage from "./useModelUsage.js";
 import useLocalTps from "./useLocalTps.js";
 import { mergeLocalTps } from "./localTps.js";
@@ -21,7 +22,7 @@ export function ModelUsageTable({ models, unit, tpsEnabled = false }) {
         <tbody>
           {models.map((model) => (
             <tr key={model.name} data-model={model.name}>
-              <th scope="row" title={model.name}>{model.name}</th>
+              <th scope="row" title={model.name}><ModelLogo name={model.name}/>{model.name}</th>
               <td className="model-cost-cell" title={model.cost === null ? "接口未提供" : `${model.cost.toFixed(4)} ${unit}`}>
                 <strong>{model.cost === null ? "—" : new Intl.NumberFormat("zh-CN", {
                   style: "currency", currency: unit, minimumFractionDigits: 4, maximumFractionDigits: 4,

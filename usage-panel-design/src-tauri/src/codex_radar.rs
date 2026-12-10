@@ -20,7 +20,10 @@ const MAX_ROWS: usize = 4096;
 
 #[tauri::command]
 pub fn open_codex_radar_homepage() -> Result<(), String> {
-    // Keep the destination fixed; the webview cannot request arbitrary commands or URLs.
+    open_browser(SOURCE)
+}
+
+pub(crate) fn open_browser(destination: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -28,20 +31,20 @@ pub fn open_codex_radar_homepage() -> Result<(), String> {
         let mut command = std::process::Command::new(
             std::path::PathBuf::from(system_root).join("System32/rundll32.exe"),
         );
-        command.args(["url.dll,FileProtocolHandler", SOURCE]);
+        command.args(["url.dll,FileProtocolHandler", destination]);
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         command
     };
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = std::process::Command::new("/usr/bin/open");
-        command.arg(SOURCE);
+        command.arg(destination);
         command
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = {
         let mut command = std::process::Command::new("xdg-open");
-        command.arg(SOURCE);
+        command.arg(destination);
         command
     };
     command
