@@ -37,8 +37,30 @@ pub(super) fn source_id(credentials: &Credentials) -> String {
     format!("{:x}", digest.finalize())
 }
 
+fn requires_lan_consent(creds: &Credentials) -> bool {
+    reqwest::Url::parse(&creds.base_url).is_ok_and(|url| is_lan_http(&url))
+}
+
+fn required_binding(pref: &Preferences, custom: bool, creds: &Credentials) -> Option<String> {
+    if requires_lan_consent(creds) {
+        // Never treat a legacy address/key match as consent to plaintext transport.
+        Some(format!("lan-http:{}", source_id(creds)))
+    } else if custom || pref.base_url.is_some() {
+        Some(source_id(creds))
+    } else {
+        None
+    }
+}
+
 pub(super) fn needs_binding(pref: &Preferences, custom: bool, creds: &Credentials) -> bool {
-    (custom || pref.base_url.is_some()) && pref.binding.as_ref() != Some(&source_id(creds))
+    required_binding(pref, custom, creds).is_some_and(|id| pref.binding.as_ref() != Some(&id))
+}
+
+fn check_transport_consent(creds: &Credentials, allow_lan_http: bool) -> Result<(), String> {
+    if requires_lan_consent(creds) && !allow_lan_http {
+        return Err("请在设置中确认允许通过内网 HTTP 明文传输 API Key。".into());
+    }
+    Ok(())
 }
 
 pub(super) fn read_credentials(app: &AppHandle) -> Result<Credentials, String> {
@@ -55,6 +77,7 @@ pub(super) fn read_credentials(app: &AppHandle) -> Result<Credentials, String> {
     };
     let creds = Credentials { base_url, api_key };
     if needs_binding(&pref, has_custom, &creds) {
+        check_transport_consent(&creds, false)?;
         return Err("请在设置中核对服务地址并确认使用当前 Key".into());
     }
     Ok(creds)
@@ -68,6 +91,8 @@ pub(super) struct Draft {
     api_key: Option<String>,
     restore: bool,
     confirmed: bool,
+    #[serde(default)]
+    allow_lan_http: bool,
     minutes: u64,
     notifications: bool,
     display_name: String,
@@ -155,6 +180,7 @@ pub(super) async fn save_usage_settings(app: AppHandle, draft: Draft) -> Result<
             base_url: target.clone().ok_or("未配置服务地址")?,
             api_key: key.ok_or("请先输入可用的 API Key")?,
         };
+        check_transport_consent(&creds, draft.allow_lan_http)?;
         if new_key.is_none() && !draft.restore && !draft.confirmed {
             return Err("请核对目标地址并确认使用当前 Key".into());
         }
@@ -165,11 +191,7 @@ pub(super) async fn save_usage_settings(app: AppHandle, draft: Draft) -> Result<
         if custom.is_none() && read_codex_api_key()? != creds.api_key {
             return Err("验证期间 Codex Key 发生变化，请重试".into());
         }
-        pref.binding = if custom.is_some() || pref.base_url.is_some() {
-            Some(source_id(&creds))
-        } else {
-            None
-        };
+        pref.binding = required_binding(&pref, custom.is_some(), &creds);
         Some(result)
     } else {
         None
@@ -277,6 +299,31 @@ mod tests {
                     assert_eq!(state.refresh_minutes.load(Ordering::Relaxed), minutes);
                 }
             });
+    }
+
+    #[test]
+    fn lan_http_consent_is_scoped_to_the_exact_address_and_key() {
+        for custom in [false, true] {
+            let mut creds = Credentials {
+                base_url: "http://10.1.2.3:9019".into(),
+                api_key: "fixture".into(),
+            };
+            let mut pref = Preferences {
+                base_url: custom.then(|| creds.base_url.clone()),
+                binding: Some(source_id(&creds)),
+                ..Default::default()
+            };
+            assert!(needs_binding(&pref, custom, &creds));
+            assert!(check_transport_consent(&creds, false).is_err());
+            assert!(check_transport_consent(&creds, true).is_ok());
+            pref.binding = required_binding(&pref, custom, &creds);
+            assert!(!needs_binding(&pref, custom, &creds));
+            creds.base_url.push_str("/v1");
+            assert!(needs_binding(&pref, custom, &creds));
+            creds.base_url = "http://10.1.2.3:9019".into();
+            creds.api_key.push('2');
+            assert!(needs_binding(&pref, custom, &creds));
+        }
     }
 
     #[test]

@@ -43,7 +43,11 @@ Expected files:
 ```
 
 The settings panel follows Codex unless a custom Sub2API address is explicitly selected.
-Use HTTPS for remote services. Plain HTTP is limited to localhost, 127.0.0.1 or [::1].
+Use HTTPS whenever possible. HTTP is allowed on localhost, 127.0.0.1 and [::1].
+On trusted networks, private IPv4 addresses (10/8, 172.16/12 and 192.168/16)
+also support HTTP after explicit confirmation. HTTP exposes the key and usage data
+in transit. Changing the address or key requires a new confirmation, including
+when following Codex. All other hosts require HTTPS.
 Changing a target while keeping an existing key requires confirmation. Legacy overrides
 without a verified binding require a one-time review before the first request.
 Use the restore checkbox to validate the Codex address and key together before removing

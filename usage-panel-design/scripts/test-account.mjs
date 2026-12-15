@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
+import { inspectServiceAddress } from "../src/serviceAddress.js";
 import {accountView, acceptsSnapshot, formatRelativeTime, normalizeEnvelope, updateKeyResetState} from "../src/accountUsage.js";
+for (const host of ["10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.0.1"]) {
+  assert.deepEqual(inspectServiceAddress("http://" + host + ":9019/v1"), { lanHttp: true });
+}
+for (const host of ["172.15.0.1", "172.32.0.1", "192.169.0.1", "10.1.2.3.example.org", "10.1.2.3@example.org", "user@10.1.2.3", "10.1.2.3?q=1", "10.1.2.3#x"]) {
+  assert.ok(inspectServiceAddress("http://" + host).error);
+}
+for (const target of ["https://example.org", "https://10.1.2.3", "http://localhost", "http://127.0.0.1", "http://[::1]"]) {
+  assert.deepEqual(inspectServiceAddress(target), {});
+}
 const sample = (usage, sourceId = "A") => normalizeEnvelope({usage, fetchedAtMs:100, sourceId});
 for (const payload of [{}, {quota:{}}, {isValid:false}, {status:"invalid",mode:"unrestricted"}, {error:"bad", quota:{remaining:90}}]) {
   const data = sample(payload);

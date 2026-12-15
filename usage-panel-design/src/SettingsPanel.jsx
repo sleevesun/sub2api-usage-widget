@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Eye, EyeSlash, X } from "@phosphor-icons/react";
 import AppUpdatePanel from "./AppUpdatePanel.jsx";
+import { inspectServiceAddress } from "./serviceAddress.js";
 
 export default function SettingsPanel({ keyName, sourceInfo, updater, focusUpdates, onClose, onSave, native }) {
   const dialog = useRef(null);
@@ -20,7 +21,9 @@ export default function SettingsPanel({ keyName, sourceInfo, updater, focusUpdat
   const target = custom ? address.trim().replace(/\/+$/, "") : provider;
   const changed = custom !== sourceInfo.customBaseUrlConfigured || (custom && target !== sourceInfo.baseUrl);
   const confirmKey = !restore && !apiKey.trim() && sourceInfo.keyConfigured && (changed || sourceInfo.needsConfirmation);
-  const validate = restore || changed || apiKey.trim() || confirmKey;
+  const validate = Boolean(restore || changed || apiKey.trim() || confirmKey);
+  const transport = target ? inspectServiceAddress(target) : {};
+  const confirmHttp = validate && !!transport.lanHttp;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -38,22 +41,16 @@ export default function SettingsPanel({ keyName, sourceInfo, updater, focusUpdat
     if (native && !sourceInfo.keyConfigured && !apiKey.trim()) return setError("请输入 API Key，或先配置 Codex。");
     if (custom && !target) return setError("请填写服务地址，或选择跟随 Codex。");
     if (validate && !target) return setError("未找到默认地址，请先配置 Codex 或选择自定义地址。");
+    if (transport.error) return setError(transport.error);
+    if (confirmHttp && !confirmed) return setError("请确认允许通过内网 HTTP 明文传输 API Key。");
     if (confirmKey && !confirmed) return setError("请核对地址并确认使用当前 Key。");
-    if (custom && target) {
-      try {
-        const url = new URL(target);
-        if (url.username || url.password || url.search || url.hash) return setError("地址中不能包含凭据、查询参数或片段。");
-        if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname))) {
-          return setError("远程服务请使用 HTTPS 地址。");
-        }
-      } catch { return setError("请填写完整的服务地址。"); }
-    }
     pending.current = true;
     setBusy(true);
     setError("");
     try {
       await onSave({ displayName: name.trim(), minutes, notifications: notify, restore,
-        apiKey: apiKey.trim() || null, baseUrl: custom ? target : null, expectedUrl: target || null, confirmed });
+        apiKey: apiKey.trim() || null, baseUrl: custom ? target : null, expectedUrl: target || null,
+        confirmed, allowLanHttp: confirmHttp && confirmed });
       onClose();
     } catch (reason) {
       setError(reason?.message || String(reason));
@@ -108,8 +105,11 @@ export default function SettingsPanel({ keyName, sourceInfo, updater, focusUpdat
                 setRestore(e.target.checked);setCustom(e.target.checked ? false : sourceInfo.customBaseUrlConfigured);
                 setApiKey("");setConfirmed(false);
               }}/>验证并恢复 Codex 地址与 Key，移除自定义 Key</label>}
-            {confirmKey && <label className="pref-check"><input required type="checkbox" checked={confirmed}
-              onChange={e => setConfirmed(e.target.checked)}/>允许使用当前 Key 查询上方地址</label>}
+            {transport.lanHttp && <p className="save-error">HTTP 会明文传输 API Key 和用量数据，请仅在可信内网使用。</p>}
+            {(confirmHttp || (confirmKey && !transport.error)) && <label className="pref-check">
+              <input required type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
+              {confirmHttp ? "我信任上方地址，允许通过 HTTP 发送此 API Key" : "允许使用当前 Key 查询上方地址"}
+            </label>}
           </div>
           <div className="settings-card">
             <div className="pref-line">

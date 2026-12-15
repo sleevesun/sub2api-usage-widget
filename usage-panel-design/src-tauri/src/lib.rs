@@ -118,6 +118,13 @@ fn codex_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法确定用户主目录".to_string())
 }
 
+fn is_lan_http(url: &reqwest::Url) -> bool {
+    url.scheme() == "http"
+        && url.host_str()
+            .and_then(|host| host.parse::<std::net::Ipv4Addr>().ok())
+            .is_some_and(|ip| ip.is_private())
+}
+
 fn validate_base_url(value: String) -> Result<String, String> {
     let base_url = value.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() {
@@ -135,8 +142,11 @@ fn validate_base_url(value: String) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("地址不能包含用户名或密码".into());
     }
-    if parsed.scheme() == "http" && !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
-        return Err("请使用 HTTPS 地址，仅本机服务可用 HTTP".into());
+    if parsed.scheme() == "http"
+        && !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && !is_lan_http(&parsed)
+    {
+        return Err("请使用 HTTPS。仅本机和内网 IPv4 地址可用 HTTP。".into());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("Sub2API 地址不能包含查询参数或片段".to_string());
@@ -1024,6 +1034,23 @@ mod tests {
         assert!(validate_api_key("short".to_string()).is_err());
         assert!(validate_api_key("sk-invalid key".to_string()).is_err());
         assert!(validate_api_key("sk-invalid\nkey".to_string()).is_err());
+    }
+
+    #[test]
+    fn http_exceptions_are_limited_to_loopback_and_private_ipv4() {
+        for host in ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.2"] {
+            let url = format!("http://{host}:9019/v1");
+            assert_eq!(validate_base_url(url.clone()).unwrap(), url);
+            assert!(super::is_lan_http(&reqwest::Url::parse(&url).unwrap()));
+        }
+        for host in ["172.15.0.1", "172.32.0.1", "192.169.1.1", "169.254.1.1",
+                     "10.0.0.1.example.org", "10.0.0.1@example.org", "user@10.0.0.1"] {
+            assert!(validate_base_url(format!("http://{host}")).is_err());
+        }
+        for url in ["http://localhost", "http://127.0.0.1", "http://[::1]", "https://10.1.2.3"] {
+            assert!(validate_base_url(url.into()).is_ok());
+            assert!(!super::is_lan_http(&reqwest::Url::parse(url).unwrap()));
+        }
     }
 
     #[test]
