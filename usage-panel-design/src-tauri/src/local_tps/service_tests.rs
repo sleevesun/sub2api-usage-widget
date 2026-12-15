@@ -368,3 +368,15 @@ fn live_codex_metadata_reaches_production_receiver_without_changing_user_config(
     assert_eq!(Sha256::digest(fs::read(config_file).unwrap()), config_hash);
     service.set_enabled(false).unwrap();
 }
+
+#[test]
+fn cached_period_changes_when_new_samples_arrive_or_dates_change() {
+    let workspace = Workspace::new();
+    let file = workspace.0.join("app/codex-tps-samples.json");
+    let mut data = Data { writable: true, ..Default::default() };
+    assert!(data.models("2000-01-01","2099-01-01").is_empty());
+    data.ingest(&payload(now_ms()-5000), &file).unwrap();
+    assert_eq!(data.models("2000-01-01","2099-01-01").len(),1);
+    assert_eq!(data.models("2000-01-01","2099-01-01").len(),1);
+    assert!(data.models("2000-01-01","2000-01-02").is_empty());
+}

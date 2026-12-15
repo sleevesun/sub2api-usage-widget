@@ -38,9 +38,7 @@ export const minimizeCurrentWindow = async () => {
 export const getSourceInfo = () => invoke("get_source_info");
 export const getCachedUsage = () => invoke("get_cached_usage");
 export const refreshUsage = () => invoke("refresh_usage");
-export const setApiKey = (apiKey, baseUrl) => invoke("set_api_key", { apiKey, baseUrl });
-export const setBaseUrl = (baseUrl) => invoke("set_base_url", { baseUrl });
-export const clearApiKeyOverride = () => invoke("clear_api_key_override");
+export const saveUsageSettings = (draft) => invoke("save_usage_settings", { draft });
 export const setRefreshInterval = (minutes) =>
   invoke("set_refresh_interval", { minutes });
 export const setNotificationEnabled = (enabled) =>
@@ -52,6 +50,7 @@ export const ensureNotificationPermission = async () => {
   if (await isPermissionGranted()) return true;
   return (await requestPermission()) === "granted";
 };
+export const onIntervalChanged = (handler) => listen("interval-changed", event => handler(event.payload));
 export const onUsageUpdated = (handler) => listen("usage-updated", (event) => handler(event.payload));
 export const onUsageError = (handler) => listen("usage-error", (event) => handler(event.payload));
 export const onOpenSettings = (handler) => listen("open-settings", () => handler());

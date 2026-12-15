@@ -1,4 +1,4 @@
-const metricValue = (...values) => {
+export const metricValue = (...values) => {
   const value = values.find((candidate) =>
     (typeof candidate === "number" || (typeof candidate === "string" && candidate.trim() !== ""))
     && Number.isFinite(Number(candidate)));
@@ -8,7 +8,7 @@ const metricValue = (...values) => {
 export function normalizeModelStats(stats) {
   if (!Array.isArray(stats)) return [];
   return stats.filter((model) => model && typeof model === "object").map((model) => ({
-    name: model.model ?? model.model_name ?? model.modelName ?? model.name ?? "未知模型",
+    name: String(model.model ?? model.model_name ?? model.modelName ?? model.name ?? "未知模型"),
     cost: metricValue(model.actual_cost, model.actualCost, model.cost),
     requests: metricValue(model.requests),
     tokens: metricValue(model.total_tokens, model.totalTokens, model.tokens),

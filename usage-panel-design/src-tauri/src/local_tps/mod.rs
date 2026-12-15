@@ -108,6 +108,7 @@ struct StoredSamples {
 
 #[derive(Default)]
 struct Data {
+    aggregate: Option<(String, String, Vec<ModelTps>)>,
     events: Vec<Event>,
     samples: Vec<Sample>,
     last_received_at_ms: Option<i64>,
@@ -117,6 +118,17 @@ struct Data {
 }
 
 impl Data {
+    fn models(&mut self, start: &str, end: &str) -> Vec<ModelTps> {
+        if let Some((from, to, rows)) = &self.aggregate {
+            if from == start && to == end {
+                return rows.clone();
+            }
+        }
+        let rows = events::aggregate(&self.samples, start, end);
+        self.aggregate = Some((start.into(), end.into(), rows.clone()));
+        rows
+    }
+
     fn ingest(&mut self, payload: &JsonValue, file: &Path) -> Result<(), String> {
         if !self.writable {
             return Err(self
@@ -152,7 +164,10 @@ impl Data {
         if self.samples.len() > MAX_SAMPLES {
             self.samples.drain(..self.samples.len() - MAX_SAMPLES);
         }
-        self.dirty |= self.samples != previous;
+        if self.samples != previous {
+            self.aggregate = None;
+            self.dirty = true;
+        }
         if self.dirty {
             let bytes = serde_json::to_vec(&StoredSamples {
                 schema: 1,
@@ -243,6 +258,7 @@ impl LocalTps {
         match read_json::<StoredSamples>(&directory.join("codex-tps-samples.json")) {
             Ok(Some(store)) if store.schema == 1 => {
                 let mut ids = HashSet::new();
+                data.aggregate = None;
                 data.samples = store
                     .samples
                     .into_iter()
@@ -435,7 +451,7 @@ impl LocalTps {
 
     pub(crate) fn snapshot(&self, start: &str, end: &str) -> Snapshot {
         let control = self.control.lock().unwrap();
-        let data = self.data.lock().unwrap();
+        let mut data = self.data.lock().unwrap();
         let error = control
             .error
             .clone()
@@ -463,7 +479,7 @@ impl LocalTps {
             enabled,
             status,
             error,
-            models: events::aggregate(&data.samples, start, end),
+            models: data.models(start, end),
             last_received_at_ms: data.last_received_at_ms,
             recorded_samples: data.samples.len(),
         }

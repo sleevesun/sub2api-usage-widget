@@ -9,10 +9,10 @@ importers:
   .:
     dependencies:
       '@fontsource-variable/geist':
-        specifier: latest
+        specifier: 5.2.9
         version: 5.2.9
       '@phosphor-icons/react':
-        specifier: latest
+        specifier: 2.1.10
         version: 2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tauri-apps/api':
         specifier: 2.11.1
@@ -27,23 +27,23 @@ importers:
         specifier: 2.10.1
         version: 2.10.1
       gsap:
-        specifier: latest
+        specifier: 3.15.0
         version: 3.15.0
       react:
-        specifier: latest
+        specifier: 19.2.7
         version: 19.2.7
       react-dom:
-        specifier: latest
+        specifier: 19.2.7
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@tauri-apps/cli':
         specifier: 2.11.4
         version: 2.11.4
       '@vitejs/plugin-react':
-        specifier: latest
+        specifier: 6.0.3
         version: 6.0.3(vite@8.1.5)
       vite:
-        specifier: latest
+        specifier: 8.1.5
         version: 8.1.5
 
 packages:

@@ -19,18 +19,32 @@ export default function useLocalTps({ period, native }) {
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    const visibleRefresh = () => { if (document.visibilityState !== "hidden") void refresh(); };
-    const timer = native ? setInterval(visibleRefresh, 10_000) : null;
-    document.addEventListener("visibilitychange", visibleRefresh);
-    window.addEventListener("focus", visibleRefresh);
     return () => {
       mounted.current = false;
       loader.cancel();
-      if (timer !== null) clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibleRefresh);
-      window.removeEventListener("focus", visibleRefresh);
     };
   }, [loader, refresh, native, period.key]);
+
+  useEffect(() => {
+    if (!native || !snapshot?.enabled) return;
+    let timer;
+    const updateVisibility = () => {
+      clearInterval(timer);
+      if (!document.hidden) timer = setInterval(refresh, 10_000);
+    };
+    const resume = () => {
+      updateVisibility();
+      if (!document.hidden) void refresh();
+    };
+    updateVisibility();
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [native, snapshot?.enabled, refresh]);
 
   const setEnabled = useCallback(async enabled => {
     if (!native || mutation.current) return;

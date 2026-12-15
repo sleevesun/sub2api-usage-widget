@@ -4,37 +4,29 @@ import {
   ArrowClockwise,
   Newspaper,
   Ticket,
-  CaretDown,
   ChartBar,
   CheckCircle,
-  Eye,
-  EyeSlash,
-  GearSix,
-  Key,
   Minus,
-  Moon,
   Pulse,
   Sun,
   Wallet,
   WarningCircle,
-  X,
 } from "@phosphor-icons/react";
 import {
-  clearApiKeyOverride,
   getCachedUsage,
   getSourceInfo,
   ensureNotificationPermission,
   minimizeCurrentWindow,
   onUsageError,
+  onIntervalChanged,
   onUsageUpdated,
   onOpenSettings,
   orbOpenSettings,
   orbHide,
   refreshUsage,
+  saveUsageSettings,
   runningInTauri as runningInTauriAsync,
   runningInTauriSync,
-  setApiKey,
-  setBaseUrl,
   setNotificationEnabled,
   setRefreshInterval,
   showMainWindow,
@@ -51,10 +43,12 @@ import WindowResizeHandles from "./WindowResizeHandles.jsx";
 import WindowHeader from "./WindowHeader.jsx";
 import { loadInitialUsage } from "./usageStartup.js";
 import { buildTrendSeries, dateKeyInTimezone, getUsagePeriod, USAGE_PERIOD_MODES } from "./usagePeriod.js";
-import { normalizeModelStats } from "./modelUsage.js";
+import { accountView, acceptsSnapshot, formatMoney, formatRelativeTime, normalizeEnvelope, quotaRemainingPercent, updateKeyResetState } from "./accountUsage.js";
+export {normalizeEnvelope, quotaRemainingPercent} from "./accountUsage.js";
 import { createPreviewUsage } from "./previewUsage.js";
 import ModelUsage from "./ModelUsage.jsx";
-import AppUpdatePanel, { AppUpdateNotice, AppUpdateSettingsButton } from "./AppUpdatePanel.jsx";
+import SettingsPanel from "./SettingsPanel.jsx";
+import { AppUpdateNotice, AppUpdateSettingsButton } from "./AppUpdatePanel.jsx";
 import { warmPublicPage } from './usePublicFeed.js';
 const warmPage = id => id === 'radar' ? warmRadar() : warmPublicPage(id);
 import useAppUpdates from "./useAppUpdates.js";
@@ -64,22 +58,10 @@ export { buildTrendSeries } from "./usagePeriod.js";
 const APP_TIME_ZONE = "Asia/Shanghai";
 const KEY_RESET_STORAGE = "sub2api-key-reset-state";
 
-const formatRelativeTime = (ms, nowMs = Date.now()) => {
-  if (!ms) return "未提供";
-  const diff = nowMs - ms;
-  if (diff < 0) return "未来时间";
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return `${Math.floor(hours / 24)} 天前`;
-};
-
 const mockUsage = createPreviewUsage();
 
 const emptyUsage = {
-  ...mockUsage,
+  ...mockUsage, status: "unknown", mode: "unknown", fetchedAtMs: 0,
   quota: { limit: 0, used: 0, remaining: 0 },
   today: { requests: 0, tokens: 0, cost: 0 },
   total: { requests: 0, tokens: 0, cost: 0 },
@@ -88,109 +70,8 @@ const emptyUsage = {
   rateLimits: [],
 };
 
-export const quotaRemainingPercent = (usage) => {
-  const limit = Number(usage?.quota?.limit);
-  const remaining = Number(usage?.quota?.remaining);
-  if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(remaining)) return null;
-  return Number(Math.min(100, Math.max(0, (remaining / limit) * 100)).toFixed(2));
-};
-
-const numberValue = (...values) => {
-  const value = values.find((candidate) => Number.isFinite(Number(candidate)));
-  return value === undefined ? 0 : Number(value);
-};
-
-const normalizeDateKey = (value) => {
-  if (typeof value !== "string") return "";
-  const match = value.match(/^(\d{4})[-/](\d{2})[-/](\d{2})/);
-  return match ? `${match[1]}-${match[2]}-${match[3]}` : "";
-};
-
-const timestampToMs = (value) => {
-  if (value === null || value === undefined || value === "") return null;
-  const numeric = Number(value);
-  if (Number.isFinite(numeric) && numeric > 0) {
-    return numeric < 10_000_000_000 ? numeric * 1000 : numeric;
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
-  }
-  return null;
-};
-
-export const normalizeEnvelope = (envelope, currentUsage = emptyUsage) => {
-  const wrapped = envelope?.fetchedAtMs !== undefined ? envelope : { usage: envelope ?? {} };
-  const raw = wrapped.usage ?? {};
-  const usageStats = raw.usage ?? {};
-  const dailyUsage = raw.daily_usage ?? raw.dailyUsage ?? raw.days ?? [];
-  const modelStats = raw.model_stats ?? raw.modelStats ?? raw.models ?? [];
-  const quota = raw.quota ?? {};
-  const today = raw.today ?? raw.today_usage ?? usageStats.today ?? {};
-  const total = raw.total ?? raw.total_usage ?? usageStats.total ?? {};
-  const rawRateLimits = raw.rate_limits ?? raw.rateLimits ?? [];
-  const quotaLimit = numberValue(quota.limit, raw.limit);
-  const fetchedAtMs = timestampToMs(wrapped.fetchedAtMs ?? wrapped.fetched_at_ms) ?? Date.now();
-  const normalizedToday = {
-    requests: numberValue(today.requests),
-    tokens: numberValue(today.total_tokens, today.totalTokens, today.tokens),
-    cost: numberValue(today.actual_cost, today.actualCost, today.cost),
-  };
-  const days = Array.isArray(dailyUsage)
-    ? dailyUsage.map((day) => ({
-        date: normalizeDateKey(day.date ?? day.day),
-        cost: numberValue(day.actual_cost, day.actualCost, day.cost),
-        requests: numberValue(day.requests),
-        tokens: numberValue(day.total_tokens, day.totalTokens, day.tokens),
-      })).filter((day) => day.date)
-    : [];
-  const snapshotDay = dateKeyInTimezone(new Date(fetchedAtMs));
-  if ((raw.today ?? raw.today_usage ?? usageStats.today) && !days.some((day) => day.date === snapshotDay)) {
-    days.push({ date: snapshotDay, ...normalizedToday });
-  }
-
-  return {
-    keyName: currentUsage.keyName,
-    status: raw.status ?? (raw.isValid === false ? "invalid" : "active"),
-    mode: raw.mode ?? (quotaLimit > 0 ? "quota_limited" : "unrestricted"),
-    unit: raw.unit ?? quota.unit ?? "USD",
-    quota: {
-      limit: quotaLimit,
-      used: numberValue(quota.used, raw.used),
-      remaining: numberValue(quota.remaining, raw.remaining),
-    },
-    today: normalizedToday,
-    total: {
-      requests: numberValue(total.requests),
-      tokens: numberValue(total.total_tokens, total.totalTokens, total.tokens),
-      cost: numberValue(total.actual_cost, total.actualCost, total.cost, quota.used),
-    },
-    days,
-    models: normalizeModelStats(modelStats),
-    rateLimits: Array.isArray(rawRateLimits)
-      ? rawRateLimits.map((limit) => ({
-          window: limit.window ?? "额度窗口",
-          used: numberValue(limit.used),
-          limit: numberValue(limit.limit),
-          remaining: numberValue(limit.remaining, numberValue(limit.limit) - numberValue(limit.used)),
-          resetAtMs: timestampToMs(limit.reset_at ?? limit.resetAt),
-        }))
-      : [],
-    expiresAtMs: timestampToMs(raw.expires_at ?? raw.expiresAt),
-    fetchedAtMs,
-  };
-};
-
-const formatMoney = (value, digits = 2, currency = "USD") =>
-  new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency,
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(value);
-
 const compactNumber = (value) =>
-  new Intl.NumberFormat("zh-CN", {
+  value == null ? "—" : new Intl.NumberFormat("zh-CN", {
     notation: "compact",
     maximumFractionDigits: 1,
   }).format(value);
@@ -229,20 +110,7 @@ function readLocalState(key, fallback) {
 }
 
 function saveLocalState(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
-}
-
-function updateKeyResetState(previous, usage, observedAtMs) {
-  const sameLimit = previous.quotaLimit > 0
-    && Math.abs(previous.quotaLimit - usage.quota.limit) < 0.000001;
-  const resetDetected = sameLimit && usage.quota.used + 0.000001 < previous.quotaUsed;
-  return {
-    quotaLimit: usage.quota.limit,
-    quotaUsed: usage.quota.used,
-    observedAtMs,
-    lastDetectedAtMs: resetDetected ? observedAtMs : previous.lastDetectedAtMs ?? null,
-    previousUsed: resetDetected ? previous.quotaUsed : previous.previousUsed ?? null,
-  };
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Memory only. */ }
 }
 
 function IconButton({ label, children, onClick, active = false }) {
@@ -308,7 +176,7 @@ function TrendChart({ series, mode, unit }) {
   const maxCost = Math.max(0.000001, ...availableCosts);
   const formatValue = (value) => {
     if (value === null) return "";
-    return formatMoney(value, value < 1 ? 3 : 2, unit);
+    return value.toLocaleString("zh-CN", {maximumFractionDigits:3,notation:value >= 1000 ? "compact" : "standard"});
   };
 
   return (
@@ -316,7 +184,7 @@ function TrendChart({ series, mode, unit }) {
       className={`trend-chart trend-chart-${mode}`}
       style={{ gridTemplateColumns: `repeat(${series.points.length}, minmax(0, 1fr))` }}
       role="img"
-      aria-label={`${series.rangeLabel}的消费趋势`}
+      aria-label={`${series.rangeLabel}的消费趋势，单位 ${unit}。${series.points.filter(p=>p.cost != null).map(p=>p.label+" "+formatMoney(p.cost,4,unit)).join("，")}`}
     >
       {series.points.map((point, index) => {
         const height = point.cost === null
@@ -329,6 +197,7 @@ function TrendChart({ series, mode, unit }) {
         return (
           <div
             className={`trend-column${point.future ? " is-future" : ""}${point.current ? " is-current" : ""}${point.cost === 0 ? " is-zero" : ""}`}
+            title={point.cost == null ? "" : formatMoney(point.cost,4,unit)}
             key={point.key}
           >
             <span className="trend-value">{showValue ? formatValue(point.cost) : ""}</span>
@@ -346,14 +215,9 @@ function TrendChart({ series, mode, unit }) {
   );
 }
 
-function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey, nowMs, native, modelRevision }) {
+function UsageOverview({ usage, trendMode, onTrendModeChange, todayKey, nowMs, native, modelRevision }) {
   const money = (value, digits) => formatMoney(value, digits, usage.unit);
-  const usedPercent = usage.quota.limit > 0
-    ? (usage.quota.used / usage.quota.limit) * 100
-    : 0;
-  const remainingPercent = usage.quota.limit > 0
-    ? (usage.quota.remaining / usage.quota.limit) * 100
-    : 0;
+  const view = accountView(usage);
   const trend = useMemo(
     () => buildTrendSeries(usage.days, trendMode, todayKey),
     [usage.days, trendMode, todayKey],
@@ -362,37 +226,24 @@ function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey,
 
   return (
     <div className="tab-content" data-animate-panel>
-      {warning && (
-        <div className="runtime-warning" role="status">
-          <WarningCircle size={15} weight="fill" />
-          <span>{warning}</span>
-        </div>
-      )}
-
       <section className="balance-section" aria-labelledby="balance-title">
         <div className="balance-heading">
           <div>
             <p id="balance-title">剩余额度</p>
-            <div className="balance-value">
-              <span className="currency">$</span>
-              <strong>{usage.quota.remaining.toFixed(2)}</strong>
-            </div>
+            <div className="balance-value"><strong>{view.balance}</strong></div>
           </div>
-          <div className="quota-summary">
-            <span>总额度</span>
-            <strong>{usage.quota.limit > 0 ? `${usage.quota.limit.toFixed(1)} / ${usage.quota.limit.toFixed(0)}` : "—"}</strong>
-          </div>
+          {!view.unlimited && <div className="quota-summary">总额度<strong>{money(usage.quota.limit)}</strong></div>}
         </div>
-        <div className="quota-track" aria-label={`剩余 ${remainingPercent.toFixed(1)}%`}>
-          <span style={{ width: `${Math.max(Math.min(remainingPercent, 100), remainingPercent > 0 ? 1.2 : 0)}%` }} />
-        </div>
+        {view.percent != null && <div className="quota-track" role="meter" aria-label="剩余额度百分比" aria-valuenow={view.percent} aria-valuemin={0} aria-valuemax={100}>
+          <span style={{width: view.percent + "%"}} />
+        </div>}
         <div className="quota-caption">
           <span>已用 {money(usage.quota.used, 4)}</span>
-          <span>{remainingPercent.toFixed(1)}%</span>
+          {!view.unlimited && <span>{view.percent == null ? "占比未知" : view.percent.toFixed(1) + "%"}</span>}
         </div>
       </section>
 
-      <section className="metrics-grid" aria-label="今日用量">
+            <section className="metrics-grid" aria-label="今日用量">
         <Metric
           icon={<Wallet size={15} weight="regular" />}
           label="今日消费"
@@ -402,8 +253,8 @@ function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey,
         <Metric
           icon={<Pulse size={15} weight="regular" />}
           label="请求"
-          value={usage.today.requests}
-          detail={`累计 ${usage.total.requests} 次`}
+          value={usage.today.requests ?? "—"}
+          detail={`累计 ${usage.total.requests ?? "—"} 次`}
         />
         <Metric
           icon={<ChartBar size={15} weight="regular" />}
@@ -444,7 +295,7 @@ function UsageOverview({ usage, warning, trendMode, onTrendModeChange, todayKey,
   );
 }
 
-function KeysView({ usage, resetState, nowMs }) {
+function KeysView({ usage, keySourceLabel, onConfigure, resetState, nowMs }) {
   const money = (value, digits) => formatMoney(value, digits, usage.unit);
   const monogram = usage.keyName.trim().charAt(0) || "K";
   const displayKeyName = usage.keyName.trim() || "未命名 API Key";
@@ -456,7 +307,7 @@ function KeysView({ usage, resetState, nowMs }) {
           <div className="key-avatar">{monogram}</div>
           <div>
             <h2 id="key-detail-title">{displayKeyName}</h2>
-            <p>sk-••••••••••••••••</p>
+            <button className="key-source-link" type="button" onClick={onConfigure}>{keySourceLabel} · 设置</button>
           </div>
           <span className={`status-label${usage.status !== "active" ? " is-error" : ""}`}>
             {usage.status === "active" ? <CheckCircle size={14} weight="fill" /> : <WarningCircle size={14} weight="fill" />}
@@ -464,10 +315,10 @@ function KeysView({ usage, resetState, nowMs }) {
           </span>
         </div>
         <dl className="definition-grid">
-          <div><dt>模式</dt><dd>{usage.mode === "quota_limited" ? "额度限制" : "不限额"}</dd></div>
+          <div><dt>模式</dt><dd>{accountView(usage).label}</dd></div>
           <div><dt>单位</dt><dd>{usage.unit}</dd></div>
           <div><dt>已使用</dt><dd>{money(usage.quota.used, 4)}</dd></div>
-          <div><dt>剩余额度</dt><dd>{money(usage.quota.remaining, 2)}</dd></div>
+          <div><dt>剩余额度</dt><dd>{accountView(usage).balance}</dd></div>
         </dl>
       </section>
 
@@ -511,7 +362,7 @@ function KeysView({ usage, resetState, nowMs }) {
           </div>
         </div>
         <div className="usage-rows">
-          <div><span>请求次数</span><strong>{usage.total.requests}</strong></div>
+          <div><span>请求次数</span><strong>{usage.total.requests ?? "—"}</strong></div>
           <div><span>输入及输出 Token</span><strong>{compactNumber(usage.total.tokens)}</strong></div>
           <div><span>实际消费</span><strong>{money(usage.total.cost, 4)}</strong></div>
         </div>
@@ -519,211 +370,6 @@ function KeysView({ usage, resetState, nowMs }) {
     </div>
   );
 }
-
-function SecureKeyInput({
-  value,
-  onChange,
-  show,
-  onToggle,
-  placeholder,
-  label,
-  onSubmit,
-  disabled,
-}) {
-  return (
-    <div className="secure-input">
-      <input
-        type={show ? "text" : "password"}
-        value={value}
-        placeholder={placeholder}
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        aria-label={label}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !disabled) onSubmit();
-        }}
-      />
-      <button
-        type="button"
-        aria-label={show ? `隐藏 ${label}` : `显示 ${label}`}
-        data-tooltip={show ? `隐藏 ${label}` : `显示 ${label}`}
-        onClick={onToggle}
-      >
-        {show ? <EyeSlash size={17} /> : <Eye size={17} />}
-      </button>
-    </div>
-  );
-}
-
-function SettingsPanel({
-  keyName,
-  sourceInfo,
-  updater,
-  focusUpdates = false,
-  onClose,
-  onSave,
-  onSaveApiKey,
-  onRestoreCodexKey,
-}) {
-  const [interval, setIntervalValue] = useState(String(sourceInfo.refreshMinutes ?? 10));
-  const [notifications, setNotifications] = useState(sourceInfo.notificationsEnabled ?? true);
-  const [displayName, setDisplayName] = useState(keyName);
-  const [baseUrl, setBaseUrlValue] = useState(sourceInfo.baseUrl ?? "");
-  const [baseUrlDirty, setBaseUrlDirty] = useState(false);
-  const [apiKey, setApiKeyValue] = useState("");
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [keySaving, setKeySaving] = useState(false);
-  const [keyFeedback, setKeyFeedback] = useState(null);
-
-  useEffect(() => {
-    if (!baseUrlDirty) setBaseUrlValue(sourceInfo.baseUrl ?? "");
-  }, [baseUrlDirty, sourceInfo.baseUrl]);
-
-  const sourceLabel = sourceInfo.keySource === "secureStore"
-    ? "当前使用系统凭据库中的自定义 Key"
-    : sourceInfo.keySource === "codexAuth"
-      ? "当前使用 Codex auth.json"
-      : "当前未配置 API Key";
-
-  const saveApiKey = async () => {
-    if (!apiKey.trim() || keySaving) return;
-    setKeySaving(true);
-    setKeyFeedback(null);
-    try {
-      await onSaveApiKey(apiKey, baseUrl);
-      setApiKeyValue("");
-      setShowApiKey(false);
-      setKeyFeedback({ type: "success", message: "API Key 已验证并安全保存" });
-    } catch (message) {
-      setKeyFeedback({ type: "error", message: String(message) });
-    } finally {
-      setKeySaving(false);
-    }
-  };
-
-  const restoreCodexKey = async () => {
-    if (keySaving) return;
-    setKeySaving(true);
-    setKeyFeedback(null);
-    try {
-      await onRestoreCodexKey();
-      setApiKeyValue("");
-      setKeyFeedback({
-        type: "success",
-        message: sourceInfo.codexKeyConfigured ? "已恢复使用 Codex auth.json" : "自定义 API Key 已移除",
-      });
-    } catch (message) {
-      setKeyFeedback({ type: "error", message: String(message) });
-    } finally {
-      setKeySaving(false);
-    }
-  };
-
-  return (
-    <div className="settings-layer" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <button className="settings-backdrop" type="button" aria-label="关闭设置" onClick={onClose} />
-      <div className="settings-sheet" data-settings-sheet>
-        <div className="settings-header">
-          <div>
-            <h2 id="settings-title">面板设置</h2>
-            <p>API Key 仅保存在系统凭据库。</p>
-          </div>
-          <IconButton label="关闭" onClick={onClose}>
-            <X size={18} />
-          </IconButton>
-        </div>
-
-        <label className="field">
-          <span>显示名称</span>
-          <input value={displayName} placeholder="可留空" onChange={(event) => setDisplayName(event.target.value)} />
-        </label>
-
-        <div className="field api-key-field">
-          <span>API Key</span>
-          <SecureKeyInput
-            value={apiKey}
-            onChange={(value) => {
-              setApiKeyValue(value);
-              setKeyFeedback(null);
-            }}
-            show={showApiKey}
-            onToggle={() => setShowApiKey((value) => !value)}
-            placeholder={sourceInfo.keyConfigured ? "输入新 Key 以替换当前配置" : "输入 Sub2API Key"}
-            label="API Key"
-            onSubmit={saveApiKey}
-            disabled={!apiKey.trim() || keySaving}
-          />
-          <div className="key-source-row">
-            <span className={`key-source${sourceInfo.keyConfigured ? " is-configured" : ""}`}>{sourceLabel}</span>
-            <button className="inline-command" type="button" disabled={!apiKey.trim() || keySaving} onClick={saveApiKey}>
-              {keySaving ? "验证中" : "验证并使用"}
-            </button>
-          </div>
-          {sourceInfo.customKeyConfigured && sourceInfo.codexKeyConfigured && (
-            <button className="restore-command" type="button" disabled={keySaving} onClick={restoreCodexKey}>恢复 Codex Key</button>
-          )}
-          {keyFeedback && <p className={`key-feedback is-${keyFeedback.type}`} role="status">{keyFeedback.message}</p>}
-        </div>
-
-        <label className="field">
-          <span>Sub2API 地址</span>
-          <input
-            type="url"
-            value={baseUrl}
-            placeholder="https://your-sub2api.example.com"
-            autoComplete="url"
-            spellCheck={false}
-            onChange={(event) => {
-              setBaseUrlDirty(true);
-              setBaseUrlValue(event.target.value);
-            }}
-          />
-          <small className="field-hint">
-            {sourceInfo.customBaseUrlConfigured
-              ? "当前使用自定义地址；留空后保存可恢复 Codex 配置"
-              : "默认读取 Codex config.toml，可在此覆盖"}
-          </small>
-        </label>
-
-        <div className="field">
-          <span>自动刷新</span>
-          <div className="interval-control" role="group" aria-label="自动刷新间隔">
-            {["5", "10", "30"].map((value) => (
-              <button className={interval === value ? "is-selected" : ""} type="button" key={value} onClick={() => setIntervalValue(value)}>
-                {value} 分钟
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="setting-row">
-          <div>
-            <strong>低额度提醒</strong>
-            <span>低于 $20 时发送系统通知</span>
-          </div>
-          <button
-            className={`switch${notifications ? " is-on" : ""}`}
-            type="button"
-            role="switch"
-            aria-checked={notifications}
-            aria-label="低额度提醒"
-            onClick={() => setNotifications((value) => !value)}
-          >
-            <span />
-          </button>
-        </div>
-
-        <button className="primary-button" type="button" onClick={() => onSave({ displayName: displayName.trim(), baseUrl: baseUrl.trim(), interval: Number(interval), notifications })}>
-          保存设置
-        </button>
-        <AppUpdatePanel updater={updater} focusOnMount={focusUpdates} />
-      </div>
-    </div>
-  );
-}
-
 
 function OrbWindow({ usage, hasUsage, error, onOpenMain }) {
   const orbWindow = useMemo(() => getCurrentWindow(), []);
@@ -808,6 +454,7 @@ function OrbWindow({ usage, hasUsage, error, onOpenMain }) {
         tabIndex={0}
         aria-label={`打开 Sub2API 用量面板；${orb.description}`}
         title={orb.description}
+        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") {e.preventDefault(); void onOpenMain();} }}
         onPointerDown={drag.onPointerDown}
         onPointerMove={drag.onPointerMove}
         onPointerUp={drag.onPointerUp}
@@ -880,7 +527,7 @@ export default function App() {
     return savedName ? { ...initial, keyName: savedName } : initial;
   });
   const usageRef = useRef(usage);
-  const lastAppliedAt = useRef(0);
+  const latest = useRef({});
   const [sourceInfo, setSourceInfo] = useState({
     baseUrl: runningInTauri ? null : "https://sub2api.example.com",
     providerName: runningInTauri ? null : "浏览器预览",
@@ -896,7 +543,8 @@ export default function App() {
   const keyResetRef = useRef(keyResetState);
   const [hasUsage, setHasUsage] = useState(!runningInTauri);
   const [error, setError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState(runningInTauri ? "等待首次查询" : "刚刚");
+  const [saved, setSaved] = useState(false);
+  const [sourceReady, setSourceReady] = useState(!runningInTauri);
   const [nowMs, setNowMs] = useState(Date.now());
   const todayKey = dateKeyInTimezone(new Date(nowMs));
   const isOrbWindow = (() => {
@@ -905,38 +553,38 @@ export default function App() {
   })();
   const bench = useRadarBench({ enabled: !isOrbWindow && page === 'radar', refreshMinutes: sourceInfo.refreshMinutes });
   useEffect(() => {
-    if (isOrbWindow) return;
-    let canceled = false;
-    const timer = setTimeout(async () => {
-      for (const id of ['models','daily','radar','offers','gemini']) {
-        if (canceled || document.hidden) break;
-        await warmPage(id);
-      }
-    }, 700);
-    return () => { canceled = true; clearTimeout(timer); };
-  }, [isOrbWindow]);
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 3200);
+    return () => clearTimeout(timer);
+  }, [saved]);
   const updater = useAppUpdates({ enabled: !isOrbWindow });
 
   const replaceUsage = (updater) => {
     setUsage((current) => {
-      const next = typeof updater === "function" ? updater(current) : updater;
+      const next = typeof updater === "function" ? updater(current) : {...updater, keyName:current.keyName};
       usageRef.current = next;
       return next;
     });
   };
 
   const applyEnvelope = (envelope) => {
-    if (!envelope) return;
+    if (!acceptsSnapshot(latest.current, envelope)) return;
     const next = normalizeEnvelope(envelope, usageRef.current);
-    lastAppliedAt.current = next.fetchedAtMs;
+    latest.current = next;
+    if (next.status !== "active") {
+      setError("账号无效或用量数据缺失，请检查 API Key");
+      return;
+    }
     replaceUsage(next);
-    const nextKeyState = updateKeyResetState(keyResetRef.current, next, next.fetchedAtMs);
-    keyResetRef.current = nextKeyState;
-    setKeyResetState(nextKeyState);
-    saveLocalState(KEY_RESET_STORAGE, nextKeyState);
+    if (!isOrbWindow) {
+      const nextKeyState = updateKeyResetState(keyResetRef.current, next, next.fetchedAtMs);
+      keyResetRef.current = nextKeyState;
+      setKeyResetState(nextKeyState);
+      saveLocalState(KEY_RESET_STORAGE, nextKeyState);
+    }
     setHasUsage(true);
     setError(null);
-    setLastUpdated("刚刚");
+    setNowMs(Date.now());
   };
 
   useEffect(() => {
@@ -957,7 +605,13 @@ export default function App() {
       else unlistenCallbacks.push(stopUpdated);
 
       const stopError = await onUsageError((message) => {
-        if (!disposed) setError(message);
+        if (disposed || (message.revision && message.revision <= (latest.current.revision ?? 0))) return;
+        if (message.revision) latest.current = {revision: message.revision};
+        if (message.clear) {
+          setHasUsage(false);
+          replaceUsage(current => ({...emptyUsage,keyName:current.keyName}));
+        }
+        setError(message.message ?? String(message));
       });
       if (disposed) stopError();
       else unlistenCallbacks.push(stopError);
@@ -972,22 +626,40 @@ export default function App() {
       }
 
       // Start the account read independently of preferences and notification permission.
+      const start = latest.current;
       void loadInitialUsage(getCachedUsage, refreshUsage).then(initial => {
-        if (!disposed && initial && !(lastAppliedAt.current > initial.fetchedAtMs)) applyEnvelope(initial);
-      }).catch(message => { if (!disposed) setError(String(message)); });
-      if (isOrbWindow) return;
+        if (!disposed && initial) applyEnvelope(initial);
+      }).catch(message => { if (!disposed && latest.current === start) setError(String(message)); });
+      if (isOrbWindow) {
+        const stop = await onIntervalChanged(minutes => {
+          if (!disposed) setSourceInfo(current => ({...current,refreshMinutes:minutes}));
+        });
+        if (disposed) {stop();return;}
+        unlistenCallbacks.push(stop);
+        try {
+          const {refreshMinutes} = await getSourceInfo();
+          if (!disposed) setSourceInfo(current => ({...current,refreshMinutes}));
+        } catch { /* Access errors are reported by the usage read. */ }
+        return;
+      }
       try {
-        const savedInterval = Number(localStorage.getItem("sub2api-refresh-minutes"));
-        const savedNotifications = localStorage.getItem("sub2api-notifications") === "true";
-        if ([5, 10, 30].includes(savedInterval)) await setRefreshInterval(savedInterval);
-        if (savedNotifications && await ensureNotificationPermission()) await setNotificationEnabled(true);
-
-        const info = await getSourceInfo();
-        if (!disposed) setSourceInfo(info);
-
-        if (!info.keyConfigured && !disposed) setSettingsOpen(true);
+        let info = await getSourceInfo();
+        if (info.displayName == null) {
+          const previous = Number(localStorage.getItem("sub2api-refresh-minutes"));
+          if ([5,10,30].includes(previous)) await setRefreshInterval(previous);
+          if (localStorage.getItem("sub2api-notifications") === "true" && await ensureNotificationPermission()) {
+            await setNotificationEnabled(true);
+          }
+          info = await getSourceInfo();
+        }
+        if (disposed) return;
+        setSourceInfo(info);
+        if (info.displayName != null) replaceUsage(current => ({...current, keyName: info.displayName}));
+        if (!info.keyConfigured || info.needsConfirmation) setSettingsOpen(true);
       } catch (message) {
         if (!disposed) setError(String(message));
+      } finally {
+        if (!disposed) setSourceReady(true);
       }
     };
 
@@ -1025,8 +697,8 @@ export default function App() {
   const refresh = async () => {
     if (refreshing) return;
 
+    const start = latest.current;
     setRefreshing(true);
-    setError(null);
     if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       spinTweenRef.current = gsap.to(refreshIconRef.current, { rotate: 360, duration: 0.7, repeat: -1, ease: "none" });
     }
@@ -1037,57 +709,31 @@ export default function App() {
         applyEnvelope({ fetchedAtMs: Date.now(), usage: createPreviewUsage() });
       }
     } catch (message) {
-      setError(String(message));
+      if (start === latest.current) setError(String(message));
     } finally {
       stopRefreshAnimation();
       setRefreshing(false);
     }
   };
 
-  const saveSettings = async ({ displayName, baseUrl, interval, notifications }) => {
-    localStorage.setItem("sub2api-key-name", displayName);
-    replaceUsage((current) => ({ ...current, keyName: displayName }));
-    setSourceInfo((current) => ({ ...current, refreshMinutes: interval, notificationsEnabled: notifications }));
+  const saveSettings = async draft => {
     if (runningInTauri) {
-      try {
-        await setBaseUrl(baseUrl);
-        if (notifications && !(await ensureNotificationPermission())) throw new Error("系统通知权限未开启");
-        await setRefreshInterval(interval);
-        await setNotificationEnabled(notifications);
-        const info = await getSourceInfo();
-        setSourceInfo(info);
-        if (info.keyConfigured) applyEnvelope(await refreshUsage());
-      } catch (message) {
-        setError(String(message));
-        return;
-      }
+      if (draft.notifications && !(await ensureNotificationPermission())) throw new Error("请先允许系统通知，或关闭低额度提醒");
+      const {source, snapshot} = await saveUsageSettings(draft);
+      setSourceInfo(source);
+      if (snapshot) applyEnvelope(snapshot);
+    } else {
+      setSourceInfo(current => ({...current, refreshMinutes:draft.minutes, notificationsEnabled:draft.notifications,
+        providerUrl:current.providerUrl ?? current.baseUrl, customBaseUrlConfigured:!!draft.baseUrl, baseUrl:draft.expectedUrl}));
     }
-    localStorage.setItem("sub2api-refresh-minutes", String(interval));
-    localStorage.setItem("sub2api-notifications", String(notifications));
-    setSettingsOpen(false);
+    replaceUsage(current => ({...current, keyName:draft.displayName}));
+    setSaved(true);
   };
 
-  const saveApiKeyOverride = async (apiKey, baseUrl) => {
-    if (!runningInTauri) {
-      setSourceInfo((current) => ({ ...current, keyConfigured: true, customKeyConfigured: true, keySource: "secureStore" }));
-      return;
-    }
-    applyEnvelope(await setApiKey(apiKey, baseUrl));
-    setSourceInfo(await getSourceInfo());
-  };
-
-  const restoreCodexKey = async () => {
-    if (!runningInTauri) {
-      setSourceInfo((current) => ({ ...current, customKeyConfigured: false, keySource: current.codexKeyConfigured ? "codexAuth" : "none", keyConfigured: current.codexKeyConfigured }));
-      return;
-    }
-    applyEnvelope(await clearApiKeyOverride());
-    setSourceInfo(await getSourceInfo());
-  };
-
-  const monogram = usage.keyName.trim().charAt(0) || "K";
-  const displayKeyName = usage.keyName.trim() || "未命名 API Key";
-  const serviceLabel = error ? "查询异常" : hasUsage ? "服务正常" : "正在读取";
+  const lastUpdated = hasUsage ? formatRelativeTime(usage.fetchedAtMs, Math.max(nowMs, usage.fetchedAtMs)) : "尚未成功查询";
+  const overdue = runningInTauri && hasUsage && nowMs - usage.fetchedAtMs > (sourceInfo.refreshMinutes + 1) * 60000;
+  const warning = error || (overdue ? "用量更新超时" : null);
+  const serviceLabel = warning ? "查询异常" : hasUsage ? (runningInTauri ? (usage.mode === "unknown" ? "额度未知" : "服务正常") : "示例数据") : "正在读取";
   const keySourceLabel = sourceInfo.keySource === "secureStore"
     ? "自定义 Key · 系统安全存储"
     : sourceInfo.keySource === "codexAuth"
@@ -1099,7 +745,7 @@ export default function App() {
       <OrbWindow
         usage={usage}
         hasUsage={hasUsage}
-        error={error}
+        error={warning}
         onOpenMain={showMainWindow}
       />
     );
@@ -1116,7 +762,7 @@ export default function App() {
         <WindowHeader>
           <div className="brand-copy">
             <h1>{sections.find(([id]) => id === page)[1]}</h1>
-            <span className={page === "usage" && error ? "is-error" : ""}>{page === 'usage' ? serviceLabel : '公开数据'}</span>
+            <span className={page === "usage" && warning ? "is-error" : ""}>{page === 'usage' ? serviceLabel : '公开数据'}</span>
           </div>
           <div className="header-actions" data-no-window-drag>
             <div className="theme-toggle" role="group" aria-label="外观">
@@ -1140,42 +786,37 @@ export default function App() {
 
         <AppUpdateNotice updater={updater} onOpen={() => setSettingsOpen("updates")} />
         <div className="navigation-shell"><div className="workspace-body">
-        {page === 'usage' && <><div className="key-selector">
-          <button type="button" aria-label="配置 API Key" onClick={() => setSettingsOpen(true)}>
-            <span className="key-monogram">{monogram}</span>
-            <span className="selector-copy">
-              <strong>{displayKeyName}</strong>
-              <small>{runningInTauri ? keySourceLabel : "浏览器样例数据"}</small>
-            </span>
-            <CaretDown size={16} />
-          </button>
-        </div>
-
+        {saved && <div className="saved-notice" role="status">{runningInTauri ? "设置已保存" : "预览设置已更新"}</div>}
+        {page === 'usage' && <>
         <nav className="tabs" aria-label="用量视图">
-          <button className={tab === "overview" ? "is-active" : ""} type="button" onClick={() => setTab("overview")}>概览</button>
-          <button className={tab === "keys" ? "is-active" : ""} type="button" onClick={() => setTab("keys")}>API Key</button>
+          <button aria-pressed={tab === "overview"} className={tab === "overview" ? "is-active" : ""} type="button" onClick={() => setTab("overview")}>概览</button>
+          <button aria-pressed={tab === "keys"} className={tab === "keys" ? "is-active" : ""} type="button" onClick={() => setTab("keys")}>API Key</button>
         </nav></>}
 
-        <div className="content-scroll">
+        {page === "usage" && hasUsage && warning && <div className="runtime-warning" role="alert">
+          <span>{warning} · 沿用 {lastUpdated === "刚刚" ? "上次" : lastUpdated} 的数据</span>
+          <button type="button" disabled={refreshing} onClick={refresh}>重试</button>
+        </div>}
+        <div className="content-scroll" key={page + tab}>
           {page === 'radar' && <RadarBench bench={bench} nowMs={nowMs} />}
           {['models','gemini','daily','offers'].includes(page) && <PublicPanel page={page} />}
           {page === 'usage' && <>{!hasUsage && !error && <LoadingView />}
           {!hasUsage && error && <ErrorView message={error} onRetry={refresh} onConfigure={() => setSettingsOpen(true)} />}
           {hasUsage && tab === "overview" && (
-            <UsageOverview usage={usage} warning={error} trendMode={trendMode} onTrendModeChange={setTrendMode} todayKey={todayKey} nowMs={nowMs}
-              native={runningInTauri} modelRevision={`${usage.fetchedAtMs}:${sourceInfo.baseUrl}:${sourceInfo.keySource}`} />
+            <UsageOverview usage={usage} trendMode={trendMode} onTrendModeChange={setTrendMode} todayKey={todayKey} nowMs={nowMs}
+              native={runningInTauri} modelRevision={`${usage.sourceId}:${usage.fetchedAtMs}`} />
           )}
-          {hasUsage && tab === "keys" && <KeysView usage={usage} resetState={keyResetState} nowMs={nowMs} />}</>}
+          {hasUsage && tab === "keys" && <KeysView keySourceLabel={runningInTauri ? keySourceLabel : "浏览器示例"} onConfigure={() => setSettingsOpen(true)} usage={usage} resetState={keyResetState} nowMs={nowMs} />}</>}
         </div>
 
         {page === "usage" && <footer className="app-footer">
           <span>每 {sourceInfo.refreshMinutes ?? 10} 分钟自动刷新</span>
-          <span>更新于 {lastUpdated}</span>
+          <span title={formatTimestamp(usage.fetchedAtMs)}>{hasUsage ? "上次成功 · " : ""}{lastUpdated}</span>
         </footer>}</div>
-        <nav className="app-nav" aria-label="主导航">{sections.map(([id,name,Icon]) => <button type="button" key={id} onPointerEnter={() => void warmPage(id)} onFocus={() => void warmPage(id)} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}><Icon size={17}/><span>{name}</span></button>)}</nav>
+        <nav className="app-nav" aria-label="主导航">{sections.map(([id,name,Icon]) => <button type="button" key={id} title={name} aria-label={name} onPointerEnter={() => void warmPage(id)} onFocus={() => void warmPage(id)} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}><Icon size={17}/><span className="nav-full">{name}</span><span className="nav-short">{{usage:"用量",models:"模型榜",radar:"Codex",gemini:"Gemini",daily:"日报",offers:"优惠"}[id]}</span></button>)}</nav>
         </div>
 
-        {settingsOpen && (
+        {settingsOpen && sourceReady && (
           <SettingsPanel
             keyName={usage.keyName}
             sourceInfo={sourceInfo}
@@ -1183,8 +824,7 @@ export default function App() {
             focusUpdates={settingsOpen === "updates"}
             onClose={() => setSettingsOpen(false)}
             onSave={saveSettings}
-            onSaveApiKey={saveApiKeyOverride}
-            onRestoreCodexKey={restoreCodexKey}
+            native={runningInTauri}
           />
         )}
       </section>

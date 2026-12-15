@@ -22,7 +22,7 @@ A lightweight Tauri 2 tray widget for Windows and macOS. It reads the active Cod
 - Requests 28 days of usage history and presents today, this week by day, the last 15 days, or four natural weeks including the current week.
 - The model table follows the selected trend period and shows actual cost, request count, Token count and nullable TPS. The current service does not provide model TPS; the column displays a dash instead of inferring speed from global duration. Queries use inclusive dates in Asia/Shanghai; failed queries offer a retry without showing another period's values.
 - Detects a custom API key's quota reset after a later refresh observes its used amount decrease; the service API does not provide an authoritative reset timestamp for every key.
-- Displays Codex Radar in a default matrix or three Top 5 rankings: score, score/USD and score/minute. Both views dynamically include only GPT-6 and GPT-6.1 families. The rankings default to the strict raw score > 90 filter; the expanded view shares this setting.
+- Displays Codex Radar in a default matrix or three Top 5 rankings: score, score/USD and score/minute. Both views dynamically include only GPT-6, GPT-6.1 and GPT-6.2 families. The rankings default to the strict raw score > 90 filter; the expanded view shares this setting.
 - Matrix cells show Bench score out of 150, estimated USD cost and model execution minutes. Unknown results differ from tiers explicitly marked unsupported. Model versions descend, then highest score; known effort columns precede future tiers.
 - Reads `https://codexradar.com/` anonymously through Rust and parses `home-overview-data` → `scores.rows`, preserving available round metadata. No usage credentials are attached. The orb does not read benchmark data.
 - Caches complete snapshots for ten minutes and coalesces concurrent reads. Manual refresh bypasses the cache; failures preserve a complete previous round with a stale status. The shipped executable does not depend on a preview server.
@@ -42,11 +42,19 @@ Expected files:
   config.toml     # model_provider and model_providers.<name>.base_url
 ```
 
-The settings panel accepts a full `http://` or `https://` Sub2API address. A
-custom address is stored as non-sensitive app configuration and takes priority
-over `config.toml` for this widget. Leave it empty and save to return to the
-Codex provider address. When configuring a new API Key, the key is validated
-against the address currently entered in the same settings panel.
+The settings panel follows Codex unless a custom Sub2API address is explicitly selected.
+Use HTTPS for remote services. Plain HTTP is limited to localhost, 127.0.0.1 or [::1].
+Changing a target while keeping an existing key requires confirmation. Legacy overrides
+without a verified binding require a one-time review before the first request.
+Use the restore checkbox to validate the Codex address and key together before removing
+the override. Changing only the refresh interval preserves the current address mode.
+
+The desktop backend stores non-secret settings in usage-preferences.json. It validates
+account responses before replacing a snapshot, joins concurrent reads and restarts
+the refresh timer on save. Missing amounts remain unknown. Only an explicit unrestricted
+mode displays an unlimited balance. The two windows share a revisioned snapshot.
+Public pages warm on hover or focus and load on selection. Local TPS polls only while
+enabled and visible. Narrow model tables show tokens and TPS in a second line.
 
 ## Prerequisites
 

@@ -1,3 +1,5 @@
+mod usage_settings;
+use usage_settings::{preferences, read_credentials, source_id, wait_for_refresh};
 mod codex_radar;
 mod orb_drag;
 mod portable_update;
@@ -54,11 +56,16 @@ struct Credentials {
 struct UsageEnvelope {
     usage: JsonValue,
     fetched_at_ms: u64,
+    source_id: String,
+    revision: u64,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceInfo {
+    provider_url: Option<String>,
+    needs_confirmation: bool,
+    display_name: Option<String>,
     auth_found: bool,
     config_found: bool,
     key_configured: bool,
@@ -73,6 +80,9 @@ struct SourceInfo {
 }
 
 struct UsageState {
+    gate: tokio::sync::Mutex<()>,
+    revision: AtomicU64,
+    reschedule: tokio::sync::Notify,
     snapshot: RwLock<Option<UsageEnvelope>>,
     last_error: RwLock<Option<String>>,
     refresh_minutes: AtomicU64,
@@ -83,6 +93,9 @@ struct UsageState {
 impl Default for UsageState {
     fn default() -> Self {
         Self {
+            gate: Default::default(),
+            revision: AtomicU64::new(0),
+            reschedule: Default::default(),
             snapshot: RwLock::new(None),
             last_error: RwLock::new(None),
             refresh_minutes: AtomicU64::new(DEFAULT_REFRESH_MINUTES),
@@ -118,6 +131,12 @@ fn validate_base_url(value: String) -> Result<String, String> {
         .map_err(|_| "Sub2API 地址必须是完整的 http:// 或 https:// 地址".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("Sub2API 地址必须是完整的 http:// 或 https:// 地址".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("地址不能包含用户名或密码".into());
+    }
+    if parsed.scheme() == "http" && !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+        return Err("请使用 HTTPS 地址，仅本机服务可用 HTTP".into());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("Sub2API 地址不能包含查询参数或片段".to_string());
@@ -228,26 +247,9 @@ fn read_custom_base_url(app: &AppHandle) -> Result<Option<String>, String> {
     let path = custom_base_url_path(app)?;
     match fs::read_to_string(&path) {
         Ok(value) if value.trim().is_empty() => Ok(None),
-        Ok(value) => validate_base_url(value).map(Some),
+        Ok(value) => Ok(Some(value.trim().to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("无法读取 Sub2API 地址配置: {error}")),
-    }
-}
-
-fn save_custom_base_url(app: &AppHandle, base_url: &str) -> Result<(), String> {
-    let path = custom_base_url_path(app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("无法创建应用配置目录: {error}"))?;
-    }
-    fs::write(path, base_url).map_err(|error| format!("无法保存 Sub2API 地址: {error}"))
-}
-
-fn clear_custom_base_url(app: &AppHandle) -> Result<(), String> {
-    let path = custom_base_url_path(app)?;
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法移除自定义 Sub2API 地址: {error}")),
     }
 }
 
@@ -299,27 +301,6 @@ fn delete_custom_api_key() -> Result<(), String> {
     }
 }
 
-fn resolve_base_url(app: &AppHandle) -> Result<String, String> {
-    let custom_base_url = read_custom_base_url(app)?;
-    if custom_base_url.is_some() {
-        return effective_base_url(custom_base_url, None)
-            .ok_or_else(|| "未配置 Sub2API 地址".to_string());
-    }
-    let provider_base_url = read_provider_config()?.base_url;
-    effective_base_url(None, Some(provider_base_url))
-        .ok_or_else(|| "未配置 Sub2API 地址".to_string())
-}
-
-fn read_credentials(app: &AppHandle) -> Result<Credentials, String> {
-    let base_url = resolve_base_url(app)?;
-    let api_key = match read_custom_api_key()? {
-        Some(value) => value,
-        None => read_codex_api_key()?,
-    };
-
-    Ok(Credentials { api_key, base_url })
-}
-
 fn source_info_value(app: &AppHandle, state: &UsageState) -> Result<SourceInfo, String> {
     let home = codex_home().ok();
     let auth_found = home
@@ -328,10 +309,18 @@ fn source_info_value(app: &AppHandle, state: &UsageState) -> Result<SourceInfo, 
     let config_found = home
         .as_ref()
         .is_some_and(|path| path.join("config.toml").is_file());
-    let custom_base_url = read_custom_base_url(app)?;
+    let pref = preferences(app)?;
+    let custom_base_url = pref.base_url.clone().map(|url| validate_base_url(url).unwrap_or_default());
     let provider = read_provider_config().ok();
-    let custom_key_configured = read_custom_api_key()?.is_some();
-    let codex_key_configured = read_codex_api_key().is_ok();
+    let custom = read_custom_api_key()?;
+    let codex = read_codex_api_key().ok();
+    let custom_key_configured = custom.is_some();
+    let codex_key_configured = codex.is_some();
+    let provider_url = provider.as_ref().map(|value| value.base_url.clone());
+    let base_url = effective_base_url(custom_base_url.clone(), provider_url.clone());
+    let needs_confirmation = custom.or(codex).zip(base_url.clone()).is_some_and(|(api_key, base_url)| {
+        usage_settings::needs_binding(&pref, custom_key_configured, &Credentials {api_key, base_url})
+    });
     let key_source = if custom_key_configured {
         "secureStore"
     } else if codex_key_configured {
@@ -348,10 +337,8 @@ fn source_info_value(app: &AppHandle, state: &UsageState) -> Result<SourceInfo, 
         custom_key_configured,
         custom_base_url_configured: custom_base_url.is_some(),
         key_source: key_source.to_string(),
-        base_url: effective_base_url(
-            custom_base_url,
-            provider.as_ref().map(|value| value.base_url.clone()),
-        ),
+        base_url, provider_url, needs_confirmation,
+        display_name: pref.minutes.map(|_|pref.display_name),
         provider_name: provider.map(|value| value.provider_name),
         refresh_minutes: state.refresh_minutes.load(Ordering::Relaxed),
         notifications_enabled: state.notifications_enabled.load(Ordering::Relaxed),
@@ -360,11 +347,15 @@ fn source_info_value(app: &AppHandle, state: &UsageState) -> Result<SourceInfo, 
 
 async fn request_usage_with_credentials(credentials: Credentials) -> Result<UsageEnvelope, String> {
     let url = usage_url(&credentials.base_url)?;
-    request_usage_at_url(credentials, &url).await
+    let snapshot = request_usage_at_url(credentials, &url).await?;
+    validate_account(&snapshot.usage)?;
+    Ok(snapshot)
 }
 
 async fn request_usage_at_url(credentials: Credentials, url: &str) -> Result<UsageEnvelope, String> {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none()).build().expect("usage HTTP client"));
+    let source_id = source_id(&credentials);
     let response = CLIENT
         .get(url)
         .bearer_auth(credentials.api_key)
@@ -389,17 +380,44 @@ async fn request_usage_at_url(credentials: Credentials, url: &str) -> Result<Usa
     Ok(UsageEnvelope {
         usage,
         fetched_at_ms,
+        source_id,
+        revision: 0,
     })
 }
 
-async fn request_usage(app: &AppHandle) -> Result<UsageEnvelope, String> {
-    request_usage_with_credentials(read_credentials(app)?).await
+fn validate_account(value: &JsonValue) -> Result<(), String> {
+    if value.get("isValid") == Some(&JsonValue::Bool(false))
+        || value.get("is_valid") == Some(&JsonValue::Bool(false))
+        || value.get("status").is_some_and(|v| v.as_str() != Some("active"))
+        || value.get("error").is_some_and(|v| !v.is_null() && v != false) {
+        return Err("账号无效或不可用，请检查 API Key".into());
+    }
+    let amount = |v: &JsonValue| v.as_f64().or_else(||v.as_str()?.trim().parse::<f64>().ok()).is_some_and(f64::is_finite);
+    if value.get("mode").and_then(JsonValue::as_str) == Some("unrestricted")
+        || ["limit","remaining","used"].iter().any(|field| {
+            value["quota"].get(*field).is_some_and(amount) || value.get(*field).is_some_and(amount)
+        })
+        || ["/usage/today", "/usage/total", "/today", "/today_usage", "/total", "/total_usage"].iter()
+            .any(|path| value.pointer(path).is_some_and(|row| ["requests","total_tokens","tokens","actual_cost","cost"].iter()
+                .any(|field| row.get(*field).is_some_and(amount)))) {
+        Ok(())
+    } else {
+        Err("接口没有返回有效用量，已保留上次数据".into())
+    }
 }
 
 #[tauri::command]
 async fn fetch_model_usage(app: AppHandle, start_date: String, end_date: String) -> Result<JsonValue, String> {
     validate_model_usage_period(&start_date, &end_date)?;
-    let credentials = read_credentials(&app)?;
+    let state = app.state::<UsageState>();
+    let credentials = {
+        let _guard = state.gate.lock().await;
+        let credentials = read_credentials(&app)?;
+        if state.snapshot.read().unwrap().as_ref().is_some_and(|v| v.source_id != source_id(&credentials)) {
+            return Err("账号已变化，请先刷新用量".into());
+        }
+        credentials
+    };
     let url = model_usage_url(&credentials.base_url, &start_date, &end_date)?;
     let snapshot = request_usage_at_url(credentials, url.as_str()).await?;
     Ok(serde_json::json!({
@@ -414,18 +432,18 @@ async fn fetch_model_usage(app: AppHandle, start_date: String, end_date: String)
 fn store_snapshot(app: &AppHandle, snapshot: UsageEnvelope) -> UsageEnvelope {
     let state = app.state::<UsageState>();
     if let Ok(mut slot) = state.snapshot.write() {
+        if slot.as_ref().is_none_or(|s| s.source_id != snapshot.source_id) {
+            state.low_balance_notified.store(false, Ordering::Relaxed);
+        }
         *slot = Some(snapshot.clone());
     }
     if let Ok(mut error) = state.last_error.write() {
         *error = None;
     }
-    if let Some(remaining) = snapshot
-        .usage
-        .get("quota")
-        .and_then(|quota| quota.get("remaining"))
-        .and_then(JsonValue::as_f64)
-    {
-        if remaining > 20.0 {
+    let payload = &snapshot.usage;
+    let unit = payload["unit"].as_str().or_else(||payload["quota"]["unit"].as_str()).unwrap_or("USD");
+    if let Some(remaining) = payload["quota"]["remaining"].as_f64().or_else(||payload["remaining"].as_f64()) {
+        if remaining >= 20.0 || payload["mode"] == "unrestricted" || unit != "USD" {
             state.low_balance_notified.store(false, Ordering::Relaxed);
         } else if state.notifications_enabled.load(Ordering::Relaxed)
             && !state.low_balance_notified.swap(true, Ordering::Relaxed)
@@ -444,13 +462,33 @@ fn store_snapshot(app: &AppHandle, snapshot: UsageEnvelope) -> UsageEnvelope {
 
 async fn fetch_and_store(app: &AppHandle) -> Result<UsageEnvelope, String> {
     let state = app.state::<UsageState>();
-    match request_usage(app).await {
-        Ok(snapshot) => Ok(store_snapshot(app, snapshot)),
+    let observed = state.revision.load(Ordering::SeqCst);
+    let _guard = state.gate.lock().await;
+    if observed != state.revision.load(Ordering::SeqCst) {
+        if let Some(error) = state.last_error.read().unwrap().clone() { return Err(error); }
+        if let Some(snapshot) = state.snapshot.read().unwrap().clone() { return Ok(snapshot); }
+    }
+    let mut same_account = false;
+    let result = async {
+        let credentials = read_credentials(app)?;
+        let identity = source_id(&credentials);
+        same_account = state.snapshot.read().unwrap().as_ref().is_some_and(|last| last.source_id == identity);
+        let snapshot = request_usage_with_credentials(credentials).await?;
+        if read_credentials(app).map(|c| source_id(&c)).as_ref() != Ok(&snapshot.source_id) {
+            same_account = false;
+            return Err("查询期间账号已变化，请刷新".to_string());
+        }
+        Ok(snapshot)
+    }.await;
+    let revision = state.revision.fetch_add(1, Ordering::SeqCst) + 1;
+    match result {
+        Ok(snapshot) => Ok(store_snapshot(app, UsageEnvelope { revision, ..snapshot })),
         Err(message) => {
             if let Ok(mut error) = state.last_error.write() {
                 *error = Some(message.clone());
             }
-            let _ = app.emit("usage-error", message.clone());
+            if !same_account { *state.snapshot.write().unwrap() = None; }
+            let _ = app.emit("usage-error", serde_json::json!({"message":message,"revision":revision,"clear":!same_account}));
             Err(message)
         }
     }
@@ -471,50 +509,15 @@ fn validate_api_key(value: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn set_api_key(
-    app: AppHandle,
-    api_key: String,
-    base_url: Option<String>,
-) -> Result<UsageEnvelope, String> {
-    let api_key = validate_api_key(api_key)?;
-    let requested_base_url = normalize_optional_base_url(base_url)?;
-    let credentials = Credentials {
-        api_key: api_key.clone(),
-        base_url: match requested_base_url.clone() {
-            Some(base_url) => base_url,
-            None => resolve_base_url(&app)?,
-        },
-    };
-    let snapshot = request_usage_with_credentials(credentials).await?;
-    if let Some(base_url) = requested_base_url {
-        save_custom_base_url(&app, &base_url)?;
-    }
-    save_custom_api_key(&api_key)?;
-    Ok(store_snapshot(&app, snapshot))
-}
-
-#[tauri::command]
-async fn clear_api_key_override(app: AppHandle) -> Result<UsageEnvelope, String> {
-    read_codex_api_key()?;
-    delete_custom_api_key()?;
-    fetch_and_store(&app).await
-}
-
-#[tauri::command]
 async fn refresh_usage(app: AppHandle) -> Result<UsageEnvelope, String> {
     fetch_and_store(&app).await
 }
 
 #[tauri::command]
-fn set_base_url(app: AppHandle, base_url: String) -> Result<(), String> {
-    match normalize_optional_base_url(Some(base_url))? {
-        Some(normalized) => save_custom_base_url(&app, &normalized),
-        None => clear_custom_base_url(&app),
-    }
-}
-
-#[tauri::command]
 fn get_cached_usage(state: tauri::State<'_, UsageState>) -> Result<Option<UsageEnvelope>, String> {
+    if state.last_error.read().map_err(|_| "无法读取状态")?.is_some() {
+        return Ok(None);
+    }
     state
         .snapshot
         .read()
@@ -531,22 +534,18 @@ fn get_source_info(
 }
 
 #[tauri::command]
-fn set_refresh_interval(minutes: u64, state: tauri::State<'_, UsageState>) -> Result<(), String> {
+fn set_refresh_interval(app: AppHandle, minutes: u64, state: tauri::State<'_, UsageState>) -> Result<(), String> {
     if !(1..=1440).contains(&minutes) {
         return Err("刷新间隔必须在 1-1440 分钟之间".to_string());
     }
-    state.refresh_minutes.store(minutes, Ordering::Relaxed);
+    usage_settings::set_schedule(&state,minutes);
+    let _ = app.emit("interval-changed", minutes);
     Ok(())
 }
 
 #[tauri::command]
 fn set_notification_enabled(enabled: bool, state: tauri::State<'_, UsageState>) {
-    state
-        .notifications_enabled
-        .store(enabled, Ordering::Relaxed);
-    if !enabled {
-        state.low_balance_notified.store(false, Ordering::Relaxed);
-    }
+    usage_settings::set_notifications(&state,enabled);
 }
 
 #[tauri::command]
@@ -767,9 +766,7 @@ pub fn run() {
             get_update_info,
             portable_update::install_portable_update,
             show_main_window_command,
-            set_api_key,
-            set_base_url,
-            clear_api_key_override,
+            usage_settings::save_usage_settings,
             set_refresh_interval,
             set_notification_enabled,
             public_feeds::read_public_feed,
@@ -848,14 +845,16 @@ pub fn run() {
             }
 
             let app_handle = app.handle().clone();
+            if let Ok(pref) = preferences(&app_handle) {
+                let state = app_handle.state::<UsageState>();
+                if let Some(minutes @ (5 | 10 | 30)) = pref.minutes {
+                    usage_settings::set_schedule(&state,minutes);
+                    usage_settings::set_notifications(&state,pref.notifications);
+                }
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
-                    let minutes = app_handle
-                        .state::<UsageState>()
-                        .refresh_minutes
-                        .load(Ordering::Relaxed)
-                        .max(1);
-                    tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+                    wait_for_refresh(&app_handle.state::<UsageState>()).await;
                     let _ = fetch_and_store(&app_handle).await;
                 }
             });
@@ -1025,6 +1024,20 @@ mod tests {
         assert!(validate_api_key("short".to_string()).is_err());
         assert!(validate_api_key("sk-invalid key".to_string()).is_err());
         assert!(validate_api_key("sk-invalid\nkey".to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_untrusted_transport_and_ambiguous_snapshots() {
+        for url in ["http://example.org","https://user@example.org"] {
+            assert!(validate_base_url(url.into()).is_err());
+        }
+        assert!(validate_base_url("http://127.0.0.1:1234".into()).is_ok());
+        for raw in [r#"{}"#, r#"{"quota":{}}"#,r#"{"isValid":false,"mode":"unrestricted"}"#,r#"{"status":"invalid","remaining":10}"#] {
+            assert!(super::validate_account(&serde_json::from_str(raw).unwrap()).is_err());
+        }
+        for raw in [r#"{"quota":{"remaining":0}}"#, r#"{"mode":"unrestricted"}"#,r#"{"usage":{"today":{"requests":0}}}"#] {
+            assert!(super::validate_account(&serde_json::from_str(raw).unwrap()).is_ok());
+        }
     }
 
     #[test]

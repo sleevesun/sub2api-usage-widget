@@ -15,7 +15,7 @@ const sampleTime = (value) => Number.isFinite(value) ? new Intl.DateTimeFormat("
 export function ModelUsageTable({ models, unit, tpsEnabled = false }) {
   const maxCost = Math.max(0.000001, ...models.map((model) => model.cost ?? 0));
   return (
-    <div className="model-list" role="region" tabIndex={0} aria-label="模型消费表，可横向滚动">
+    <div className="model-list" role="region" tabIndex={0} aria-label="模型消费表">
       <table className="model-table" aria-label="所选时段各模型的消费金额、请求数、Token 量和 TPS">
         <colgroup><col className="model-name-column" /><col className="model-cost-column" /><col className="model-requests-column" /><col className="model-tokens-column" /><col className="model-tps-column" /></colgroup>
         <thead><tr><th scope="col">模型</th><th scope="col">消费金额</th><th scope="col">请求数</th><th scope="col">Token</th><th scope="col" title="本机 Codex 参考输出 Token / 秒，含网络与首字等待">TPS</th></tr></thead>
@@ -30,8 +30,8 @@ export function ModelUsageTable({ models, unit, tpsEnabled = false }) {
                 {model.cost !== null && <div className="model-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, model.cost / maxCost) * 100}%` }} /></div>}
               </td>
               <td title={`请求数：${exactCount(model.requests)}`}>{compactCount(model.requests)}</td>
-              <td title={`Token：${exactCount(model.tokens)}`}>{compactCount(model.tokens)}</td>
-              <td title={model.tps == null
+              <td data-label="Token" title={`Token：${exactCount(model.tokens)}`}>{compactCount(model.tokens)}</td>
+              <td data-label="本机 TPS" title={model.tps == null
                 ? tpsEnabled ? "本机 Codex 在所选时段暂无有效样本；接口未提供模型 TPS" : "启用本机 TPS 后记录新请求；接口未提供模型 TPS"
                 : `本机 Codex 参考 TPS：${model.tps.toFixed(1)} 输出 Token / 秒；${model.tpsSamples} 个样本；${sampleTime(model.tpsFirstAtMs)} 至 ${sampleTime(model.tpsLastAtMs)}（北京时间）；含网络与首字等待，排除可识别工具活动`}>
                 {model.tps == null ? "—" : <><span className="model-tps-value">{model.tps.toFixed(1)}</span><small className="model-tps-samples">{model.tpsSamples} 样本</small></>}
