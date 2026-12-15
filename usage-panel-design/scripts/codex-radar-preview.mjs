@@ -12,10 +12,12 @@ export function parseRadarHomepage(html, fetchedAt = new Date().toISOString()) {
   const { rows, ...metadata } = overview.scores;
   const models = new Set(rows.filter((row) => typeof row?.model === "string").map((row) => row.model.trim().toLowerCase()));
   const unsupported = [];
-  for (const match of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+  const matrix = html.match(/\bdata-cir-panel\s*=\s*["']total["'][^>]*>[\s\S]*?(<table\b[\s\S]*?<\/table>)/i)?.[1] ?? html;
+  for (const match of matrix.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const heading = match[1].match(/<th\b[^>]*scope\s*=\s*["']row["'][^>]*>([\s\S]*?)<\/th>/i);
     if (!heading) continue;
-    const model = heading[1].replace(/<[^>]*>/g, " ").trim().toLowerCase()
+    const setting = match[1].match(/\bdata-cir-setting\s*=\s*["']([^"']+):[^"']+["']/i);
+    const model = setting?.[1].trim().toLowerCase() ?? heading[1].replace(/<[^>]*>/g, " ").trim().toLowerCase()
       .replace(/[‐‑–—]/g, "-").replace(/\s+/g, "-");
     if (!models.has(model)) continue;
     for (const cell of match[1].matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)) {

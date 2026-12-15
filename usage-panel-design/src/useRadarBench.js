@@ -5,7 +5,8 @@ import { readRadarSnapshot } from "./radarBenchTransport.js";
 import { restorePublic, storePublic } from './publicSnapshot.js';
 
 
-const radarKey = '/codex-radar';
+// Previous snapshots omitted entire model families before being stored.
+const radarKey = '/codex-radar/all-models-v2';
 function cachedRadar() {
   const saved = restorePublic(radarKey);
   try { return saved ? {...normalizeRadarSnapshot(saved.data), status:'cached'} : null; }

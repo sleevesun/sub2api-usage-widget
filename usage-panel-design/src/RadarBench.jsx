@@ -5,8 +5,6 @@ import { numeric, scored, keyOf, scoreText, costText, timeText, modelName, model
 import "./radarBench.css";
 import { openCodexRadarHomepage, runningInTauriSync } from "./tauriBridge.js";
 
-const MODEL_SCOPE = "GPT-6 / 6.1 / 6.2";
-
 function MatrixControls({ columns, order, onOrder, mode, onMode, heatmap }) {
   return <div className="rh-controls">
     <label className="rh-order">
@@ -19,10 +17,15 @@ function MatrixControls({ columns, order, onOrder, mode, onMode, heatmap }) {
         </optgroup>
       </select><CaretDown size={11} aria-hidden="true" /></span>
     </label>
-    <div className="rh-legend" role="img" aria-label={`得分色阶，${heatmap.min} 至 ${heatmap.max} 分`}>
-      <span>{heatmap.min}</span>
-      <div className="rh-swatches">{heatmap.bands.map(({ level, label }) => <i key={level} data-heat={level} title={label} aria-hidden="true" />)}</div>
-      <span>{heatmap.max}</span>
+    <div className="rh-legend" role="img" aria-label={`得分色阶，${heatmap.min} 至 ${heatmap.max} 分，${heatmap.bands.length} 档。换色分界：${heatmap.bands.map(b => b.floor).join("、")}`}>
+      <div className="rh-scale">
+        <div className="rh-swatches">{heatmap.bands.map(({ level, label }) => <i key={level} data-heat={level} title={label} aria-hidden="true" />)}</div>
+        <div className="rh-ticks">
+          <span>{heatmap.min}</span>
+          {mode === "fixed" && heatmap.bands.filter(b => b.floor === 130 || b.floor === 140).map(b => <span key={b.level}>{b.floor}</span>)}
+          {heatmap.min !== heatmap.max && <span>{heatmap.max}</span>}
+        </div>
+      </div>
     </div>
     <div className="rh-variants" role="group" aria-label="得分色阶模式">
       <span>色阶</span>
@@ -45,7 +48,7 @@ function Matrix({ snapshot, selected, onSelect, order, onOrder, mode, onMode }) 
   return <>
     <MatrixControls columns={columns} order={activeOrder} onOrder={onOrder} mode={mode} onMode={onMode} heatmap={heatmap} />
     <div className="crp-matrix-scroll" role="region" tabIndex={0} aria-label="模型与推理强度矩阵，可横向滚动">
-      <table className="crp-matrix" style={{ "--crp-matrix-min": `${80 + columns.length * 81}px` }} aria-label={`${MODEL_SCOPE} 模型矩阵：Bench 满分150，费用美元，耗时分钟`}>
+      <table className="crp-matrix" style={{ "--crp-matrix-min": `${80 + columns.length * 81}px` }} aria-label={`本轮 ${models.length} 个模型，Bench 满分150，费用美元，耗时分钟`}>
         <colgroup><col className="crp-model-col" />{columns.map((effort) => <col key={effort} />)}</colgroup>
         <thead><tr><th scope="col">模型 / 档位</th>{columns.map((effort) => <th scope="col" key={effort} aria-sort={activeOrder === `effort:${effort}` ? "descending" : undefined}>{effort.toUpperCase()}</th>)}</tr></thead>
         <tbody>{models.map((model) => {
@@ -90,7 +93,7 @@ function Rankings({ rows, onlyAbove90, selected, onSelect }) {
         {!ranked.length && <p className="crp-board-empty">{onlyAbove90 ? "暂无智商 > 90 的有效数据" : "暂无有效数据"}</p>}
       </section>;
     })}</div>
-    <p className="crp-ranking-note">同一模型的各档位独立排名；缺少有效费用或耗时的组合不进入对应榜单。</p>
+    <p className="crp-ranking-note">每榜仅显示前 5 名，各档位独立排名。全部模型请查看矩阵视图。</p>
   </>;
 }
 
@@ -133,7 +136,10 @@ export default function RadarBench({ bench, initialView = "matrix" }) {
   const dialogRef = useRef(null);
   const snapshot = bench.snapshot;
   const loading = bench.loading;
-  const rankingRows = snapshot?.rows.filter((item) => !onlyAbove90 || (scored(item) && item.score150 > 90)) || [];
+  const modelCount = new Set(snapshot?.rows.map(item => item.model)).size;
+  const unsupported = new Set(snapshot?.unsupported?.map(keyOf));
+  const rankingRows = snapshot?.rows.filter(item => !unsupported.has(keyOf(item))
+    && (!onlyAbove90 || (scored(item) && item.score150 > 90))) || [];
   const row = resolveRadarSelection(snapshot, selected, view === "ranking" ? rankingRows : null);
   const activeKey = row ? keyOf(row) : null;
   const status = loading ? { label: "读取中", type: "loading" } : !snapshot ? { label: "不可用", type: "error" } : bench.error || snapshot.status === "stale" ? { label: "缓存数据", type: "stale" } : snapshot.status === "cached" ? { label: "已缓存", type: "cached" } : { label: "最新", type: "latest" };
@@ -149,10 +155,10 @@ export default function RadarBench({ bench, initialView = "matrix" }) {
     <div className="crp-toolbar"><div className="crp-views" role="tablist" aria-label="Codex Radar 视图">{[{ id: "matrix", label: "矩阵视图", icon: GridFour }, { id: "ranking", label: "排名视图", icon: ChartBar }].map((tab) => {
       const Icon = tab.icon;
       return <button type="button" role="tab" id={`crp-${scope}-${tab.id}`} aria-controls={`crp-${scope}-panel`} aria-selected={view === tab.id} key={tab.id} onClick={() => chooseView(tab.id)}><Icon size={13} />{tab.label}</button>;
-    })}</div>{view === "ranking" && <label className="crp-ranking-filter"><input type="checkbox" checked={onlyAbove90} onChange={(event) => setOnlyAbove90(event.target.checked)} /><span>智商 &gt; 90</span></label>}<div className="crp-scope"><span className="crp-count">{MODEL_SCOPE}</span><span>Bench 满分 <b>150</b></span></div></div>
+    })}</div>{view === "ranking" && <label className="crp-ranking-filter"><input type="checkbox" checked={onlyAbove90} onChange={(event) => setOnlyAbove90(event.target.checked)} /><span>智商 &gt; 90</span></label>}<div className="crp-scope">{snapshot && <span className="crp-count">本轮 {modelCount} 个模型</span>}<span>Bench 满分 <b>150</b></span></div></div>
     {status.type === "stale" && <p className="crp-feedback" role="status">本次读取失败，暂用 {dateText(snapshot.fetched_at)} 获取的整轮缓存。</p>}
     <div role="tabpanel" id={`crp-${scope}-panel`} aria-labelledby={`crp-${scope}-${view}`}>
-      {!snapshot ? <div className="crp-empty"><strong>{loading ? "正在读取官网评测数据…" : "暂时无法读取官网数据"}</strong><p>{loading ? "分数、费用和耗时将同步更新" : bench.error || "尚无可用缓存，请稍后刷新"}</p>{!loading && <button type="button" onClick={() => { void bench.refresh(); }}>重新读取</button>}</div> : !snapshot.rows.length ? <div className="crp-empty">本轮暂无 {MODEL_SCOPE} 系列数据</div> : view === "matrix" ? <Matrix snapshot={snapshot} selected={activeKey} onSelect={setSelected} order={matrixOrder} onOrder={setMatrixOrder} mode={heatMode} onMode={setHeatMode} /> : <Rankings rows={rankingRows} onlyAbove90={onlyAbove90} selected={activeKey} onSelect={setSelected} />}
+      {!snapshot ? <div className="crp-empty"><strong>{loading ? "正在读取官网评测数据…" : "暂时无法读取官网数据"}</strong><p>{loading ? "分数、费用和耗时将同步更新" : bench.error || "尚无可用缓存，请稍后刷新"}</p>{!loading && <button type="button" onClick={() => { void bench.refresh(); }}>重新读取</button>}</div> : !snapshot.rows.length ? <div className="crp-empty">官网本轮暂无模型评测数据</div> : view === "matrix" ? <Matrix snapshot={snapshot} selected={activeKey} onSelect={setSelected} order={matrixOrder} onOrder={setMatrixOrder} mode={heatMode} onMode={setHeatMode} /> : <Rankings rows={rankingRows} onlyAbove90={onlyAbove90} selected={activeKey} onSelect={setSelected} />}
     </div>
     <Selection row={row} />
     <footer className="crp-source"><p>“智商”仅为 Bench 得分的通俗叫法，并非人类 IQ。</p><div><span>{row?.cost_kind === "api_equivalent_estimate" ? "API 等价估算费用" : "官网估算费用"} · 模型执行耗时</span><span>{numeric(snapshot?.metadata?.graded) && numeric(snapshot?.metadata?.expected) ? `判分 ${snapshot.metadata.graded}/${snapshot.metadata.expected}` : "官网未提供判分进度"}</span></div></footer>

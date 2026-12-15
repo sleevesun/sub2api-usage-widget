@@ -93,7 +93,7 @@ function Gemini({data:{models,round}}) {
   const levels=[...new Set(models.flatMap(m=>m.variants.map(v=>v.effort)))];
   if (!levels.length) return <p>本轮暂无可展示的模型。</p>;
   const scored = models.flatMap(m => m.variants).filter(v => Number.isFinite(v.score));
-  const heat = scoreHeatmap(scored.map(v => ({score150:v.score})), 'round');
+  const heat = scoreHeatmap(scored.map(v => ({score150:v.score})), 'range');
   return <section className="gemini-heat"><header><h3>智商得分热力图</h3><small>满分 {round.score_max} · {round.published_at?.slice(0,10)}</small></header>
     {scored.length > 0 && <div className="gemini-scale"><span>本轮分布</span>{heat.min}<span className="rh-swatches">{heat.bands.map(b => <i key={b.level} data-heat={b.level} title={b.label}/>)}</span>{heat.max}</div>}
     <div className="gemini-scroll" tabIndex={0} role="region" aria-label="按模型和档位查看总分、费用、耗时"><table>

@@ -7,6 +7,16 @@ assert.equal(parseRadarHomepage(html()).rows[0].model, "gpt-6.1-future");
 assert.equal(parseRadarHomepage(html()).metadata.round_id, "fixture");
 assert.deepEqual(parseRadarHomepage(html([])).rows, []);
 assert.throws(() => parseRadarHomepage("<html></html>"), /home-overview-data/);
+const liveLayout = html([{model:"gpt-6.3-astra",effort:"persistent",score150:140.1}, row]) + `
+  <div data-cir-panel="total"><table><tr><th scope="row">GPT-6.1 Future <span>各档均分 101</span></th>
+    <td data-cir-column="MAX"><button data-cir-setting="gpt-6.1-future:max"></button></td>
+    <td data-cir-column="PERSISTENT"><span data-heat-state="unsupported"></span></td>
+  </tr></table><table><tr><th scope="row">GPT-6.3 Astra</th>
+    <td data-cir-column="PERSISTENT" data-heat-state="unsupported"></td>
+  </tr></table></div>`;
+const parsed = parseRadarHomepage(liveLayout);
+assert.equal(parsed.rows.length, 2);
+assert.deepEqual(parsed.unsupported, [{model:"gpt-6.1-future",effort:"persistent"}]);
 
 let calls = 0, fail = true, now = Date.parse("2026-11-12T00:00:00Z");
 const read = createPreviewRadarReader(() => {

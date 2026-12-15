@@ -129,14 +129,6 @@ fn transport_error(error: reqwest::Error) -> String {
     }
 }
 
-fn target_model(model: &str) -> bool {
-    let lower = model.to_ascii_lowercase();
-    let Some(suffix) = lower.strip_prefix("gpt-6") else {
-        return false;
-    };
-    matches!(suffix.split('-').next(), Some("" | ".1" | ".2"))
-}
-
 fn normalized_heading(heading: &str) -> String {
     heading
         .to_lowercase()
@@ -206,16 +198,13 @@ fn parse_snapshot(html: &str, fetched_at: &str) -> Result<Value, String> {
             .ok_or("官网模型标识缺失")?
             .trim()
             .to_ascii_lowercase();
-        if !target_model(&model) {
-            continue;
-        }
         let effort = object
             .get("effort")
             .and_then(Value::as_str)
             .ok_or("官网模型档位缺失")?
             .trim()
             .to_ascii_lowercase();
-        if model.len() > 128 || effort.is_empty() || effort.len() > 64 {
+        if model.is_empty() || model.len() > 128 || effort.is_empty() || effort.len() > 64 {
             return Err("官网模型或档位标识无效".into());
         }
         if !combinations.insert((model.clone(), effort.clone())) {
@@ -239,13 +228,19 @@ fn parse_snapshot(html: &str, fetched_at: &str) -> Result<Value, String> {
         .filter_map(|row| row["model"].as_str())
         .map(|model| (normalized_heading(model), model.to_string()))
         .collect();
+    // The total panel also contains a historical leaderboard. Only its first
+    // matrix describes this round. Older pages have no panel wrapper.
+    let root = document.root_element();
+    let total = selector("[data-cir-panel='total'] table")?;
+    let matrix = document.select(&total).next().unwrap_or(root);
     let row_selector = selector("tr")?;
+    let setting_selector = selector("[data-cir-setting]")?;
     let heading_selector = selector("th[scope]")?;
     let cell_selector = selector("td[data-cir-column]")?;
     let heat_selector = selector("[data-heat-state]")?;
     let mut unsupported = Vec::new();
     let mut seen = HashSet::new();
-    for row in document.select(&row_selector) {
+    for row in matrix.select(&row_selector) {
         let Some(heading) = row.select(&heading_selector).find(|heading| {
             heading
                 .value()
@@ -255,7 +250,13 @@ fn parse_snapshot(html: &str, fetched_at: &str) -> Result<Value, String> {
             continue;
         };
         let heading_text = heading.text().collect::<Vec<_>>().join(" ");
-        let Some(model) = models.get(&normalized_heading(&heading_text)) else {
+        // Visible headings can include the model's mean score.
+        let setting_model = row.select(&setting_selector).find_map(|button| {
+            let (id, _) = button.value().attr("data-cir-setting")?.rsplit_once(':')?;
+            models.get(&normalized_heading(id))
+        });
+        let Some(model) = setting_model.or_else(|| models.get(&normalized_heading(&heading_text)))
+        else {
             continue;
         };
         for cell in row.select(&cell_selector) {
@@ -464,11 +465,11 @@ mod tests {
         assert_eq!(value["source"], "https://codexradar.com/");
         assert_eq!(value["fetched_at"], "2026-11-12T03:00:00.000Z");
         assert_eq!(value["score_max"], 150);
-        assert_eq!(value["rows"].as_array().unwrap().len(), 5);
-        assert_eq!(value["rows"][3]["model"], "gpt-6.2-sol");
-        assert_eq!(value["rows"][3]["score150"], 100);
-        assert_eq!(value["rows"][4]["model"], "gpt-6.2-astra");
-        assert!(value["rows"][4]["score150"].is_null());
+        assert_eq!(value["rows"].as_array().unwrap().len(), 10);
+        assert_eq!(value["rows"][5]["model"], "gpt-6.2-sol");
+        assert_eq!(value["rows"][5]["score150"], 100);
+        assert_eq!(value["rows"][6]["model"], "gpt-6.2-astra");
+        assert!(value["rows"][6]["score150"].is_null());
         assert_eq!(value["rows"][0]["model"], "gpt-6.1-sol");
         assert_eq!(value["rows"][0]["effort"], "high");
         assert_eq!(value["rows"][0]["score150"], 123.4);
@@ -557,17 +558,33 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_filtered_rounds_are_valid_whole_snapshots() {
-        for source_rows in [
-            json!([]),
-            json!([{"model":"gpt-5.6-sol","effort":"high","score150":110}]),
-        ] {
-            let snapshot = parse_snapshot(&page(source_rows, "<tr><th scope='row'>GPT-6 Sol</th><td data-cir-column='ULTRA'><i data-heat-state='unsupported'></i></td></tr>"), "stamp").unwrap();
-            assert_eq!(snapshot["rows"], json!([]));
-            assert_eq!(snapshot["unsupported"], json!([]));
-            assert_eq!(snapshot["metadata"]["round_id"], "fixture-round");
-            assert_eq!(snapshot["fetched_at"], "stamp");
+    fn latest_round_keeps_new_models_and_ignores_historical_unsupported_cells() {
+        let rows = json!([
+            {"model":"gpt-6.3-astra","effort":"persistent","score150":140.1},
+            {"model":"future-family","effort":"new-tier","score150":120},
+            {"model":"gpt-5.6-luna","effort":"low","score150":69}
+        ]);
+        let html = page(rows.clone(), "")
+            + r#"
+            <div data-cir-panel="total"><table><tr>
+              <th scope="row">Future Family <span>各档均分 120</span></th>
+              <td data-cir-column="NEW-TIER"><button data-cir-setting="future-family:new-tier"></button></td>
+              <td data-cir-column="MAX" data-heat-state="unsupported"></td>
+            </tr></table>
+            <table><tr><th scope="row">Future Family</th>
+              <td data-cir-column="NEW-TIER" data-heat-state="unsupported"></td>
+            </tr></table></div>"#;
+        let snapshot = parse_snapshot(&html, "stamp").unwrap();
+        assert_eq!(snapshot["rows"].as_array().unwrap().len(), 3);
+        for (i, row) in rows.as_array().unwrap().iter().enumerate() {
+            for field in ["model", "effort", "score150"] {
+                assert_eq!(snapshot["rows"][i][field], row[field]);
+            }
         }
+        assert_eq!(
+            snapshot["unsupported"],
+            json!([{"model":"future-family","effort":"max"}])
+        );
     }
 
     #[test]
@@ -773,17 +790,14 @@ mod tests {
             assert_eq!(snapshot["status"], "latest");
             assert!(snapshot["metadata"].is_object());
             assert!(snapshot["unsupported"].is_array());
-            assert!(rows
-                .iter()
-                .all(|row| row["model"].as_str().unwrap().starts_with("gpt-6")));
             let models = rows
                 .iter()
                 .map(|row| row["model"].as_str().unwrap())
                 .collect::<std::collections::BTreeSet<_>>();
             println!(
-                "models={} rows={} status={}",
-                models.len(),
+                "models={models:?} rows={} unsupported={} status={}",
                 rows.len(),
+                snapshot["unsupported"].as_array().unwrap().len(),
                 snapshot["status"].as_str().unwrap()
             );
         });

@@ -12,14 +12,19 @@ const input = snapshot([
  row(" GPT-6.2-ASTRA ", "MAX", 89), row("gpt-6.2-sol", "max", 92),
  row("gpt-6.20-sol", "max", 149), row("gpt-6.2.1-sol", "max", 149),
  row("GPT-6-FUTURE", "HIGH", 91), row("gpt-6-sol", "low", -1),
+ row("gpt-6.3-astra", "persistent", 140.1), row("gpt-7-next", "extreme", 142),
+ row("future-family", "high", 137),
 ], {unsupported: [{model: "gpt-6-luna", effort: "ultra"}], metadata: {round_id: "synthetic-round"}});
 const data = normalizeRadarSnapshot(input);
-assert.equal(data.rows.length, 9);
-assert.deepEqual(modelsInOrder(data.rows), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-future", "gpt-6-luna", "gpt-6-sol"]);
+assert.equal(data.rows.length, input.rows.length);
+assert.deepEqual(modelsInOrder(data.rows), ["gpt-60-sol", "gpt-7-next", "gpt-6.20-sol", "gpt-6.10-sol", "gpt-6.3-astra",
+ "gpt-6.2.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-future", "gpt-6-luna", "gpt-6-sol", "gpt-5.6-sol", "future-family"]);
+assert.deepEqual(radar.modelParts("gpt-6.2.1-sol"), {generation:"GPT-6.2.1", name:"Sol"});
+assert.throws(() => normalizeRadarSnapshot(snapshot([row(" ", "max", 140)])), /标识/);
 assert.equal(data.rows.find(r => r.model === "gpt-6.1-terra" && r.effort === "max").score150, null);
 assert.equal(data.rows.find(r => r.model === "gpt-6-sol").score150, null);
 assert.deepEqual(data.unsupported, [{model:"gpt-6-luna",effort:"ultra"}]);
-assert.deepEqual(effortColumns(data), ["ultra","max","xhigh","high","medium","low","experimental"]);
+assert.deepEqual(effortColumns(data), ["persistent","ultra","max","high","medium","low","experimental","extreme"]);
 assert.equal(data.metadata.graded, undefined, "Missing grading metadata must not imply completion");
 const matrixRows = [
  row("gpt-6-astra", "high", 130), row("gpt-6-astra", "max", 90),
@@ -31,14 +36,25 @@ assert.deepEqual(radar.matrixModels(matrixRows), ["gpt-6-astra", "gpt-6.2-sol", 
 assert.deepEqual(radar.matrixModels(matrixRows, "effort:max"), ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol"], "Compare raw scores and keep version order for ties");
 assert.deepEqual(radar.matrixModels(matrixRows, "version"), modelsInOrder(matrixRows));
 const fixed = radar.scoreHeatmap(matrixRows);
-assert.deepEqual([0, 59.999, 60, 89.9999, 90, 110, 130, 150].map(fixed.level), [0, 0, 1, 1, 2, 3, 4, 4]);
+assert.deepEqual([0, 59.999, 60, 89.9999, 90, 110, 120, 129.999, 130, 150].map(fixed.level), [0, 0, 1, 1, 2, 3, 4, 4, 5, 14]);
+assert.equal(fixed.bands.length, 15);
+for (let i = 0; i < 10; i++) {
+  const floor = 130 + 2 * i;
+  assert.equal(fixed.level(floor), 5 + i);
+  assert.equal(fixed.level(floor + 1.99999), 5 + i);
+}
 assert.equal(fixed.level(null), undefined);
-assert.equal(fixed.level(175.25), 4);
-assert.equal(fixed.bands.at(-1).label, "≥ 130 分");
-const distribution = radar.scoreHeatmap([row("gpt-6-astra", "high", 90), row("gpt-6-astra", "max", 100)], "round");
+assert.equal(fixed.level(175.25), 14);
+assert.equal(fixed.bands.at(-1).label, "≥ 148 分");
+const clustered = [52.56, 130.59, 131.55, 132.18, 134.25, 134.79, 136.71, 137.04, 139.65, 140.1, 140.1, 140.19, 140.55, 141.45];
+const relative = radar.scoreHeatmap(clustered.map(score150 => ({score150})), "round");
+assert.equal(new Set(clustered.map(relative.level)).size, new Set(clustered).size);
+assert.equal(relative.level(141.45), 14);
+assert.equal(relative.level(null), undefined);
+const distribution = radar.scoreHeatmap([row("gpt-6-astra", "high", 90), row("gpt-6-astra", "max", 100)], "range");
 assert.deepEqual([90, 91.99999, 92, 96, 100].map(distribution.level), [0, 0, 1, 3, 4]);
 const tied = radar.scoreHeatmap([row("gpt-6-astra", "high", 90), row("gpt-6-astra", "max", null)], "round");
-assert.equal(tied.level(90), 2);
+assert.equal(tied.level(90), 7);
 assert.equal(tied.bands.length, 1);
 const close = radar.scoreHeatmap([row("gpt-6-astra", "high", 100.001), row("gpt-6-astra", "max", 100.004)], "round");
 assert.notEqual(close.min, close.max, "Distinct round endpoints must not display as the same value");
@@ -66,7 +82,7 @@ assert.equal(radar.scoreText(null),"—");
 assert.equal(radar.dateText("invalid"),"未提供");
 assert.match(radar.dateText("2026-11-12T02:41:00Z"),/10:41/);
 const oldSelection = row("gpt-6-sol", "max", 125, 3, 180);
-const nextRound = normalizeRadarSnapshot(snapshot([row("gpt-6-sol", "high", 100)]));
+const nextRound = normalizeRadarSnapshot(snapshot([row("gpt-6-sol", "high", 100),row("gpt-6.3-astra", "max", 97)]));
 assert.deepEqual(radar.resolveRadarSelection(nextRound, oldSelection), {model:"gpt-6-sol",effort:"max"}, "A disappeared combination must not retain old-round measurements in its details");
 assert.equal(radar.resolveRadarSelection(nextRound, oldSelection, nextRound.rows).effort, "high");
 

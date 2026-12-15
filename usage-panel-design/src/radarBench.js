@@ -1,5 +1,4 @@
-export const RADAR_EFFORTS = ["ultra", "max", "xhigh", "high", "medium", "low"];
-const targetModel = /^gpt-6(?:\.[12])?(?:-|$)/i;
+export const RADAR_EFFORTS = ["persistent", "ultra", "max", "xhigh", "high", "medium", "low"];
 export const numeric = (value) => typeof value === "number" && Number.isFinite(value);
 const measurement = (value) => numeric(value) && value >= 0 ? value : null;
 export const scored = (row) => numeric(row?.score150) && row.score150 >= 0;
@@ -10,9 +9,10 @@ export const minutes = (row) => measurement(row?.model_elapsed_seconds) !== null
 export const timeText = (row) => numeric(minutes(row)) ? `${minutes(row).toFixed(1)} 分钟` : "—";
 export const modelName = (model) => model.replace(/^gpt-/i, "GPT-").replace(/-([a-z])/g, (_, letter) => ` ${letter.toUpperCase()}`);
 export const modelParts = (model) => {
-  const match = model.match(/^gpt-(\d+(?:\.\d+)?)(?:-(.*))?$/i);
+  const match = model.match(/^gpt-(\d+(?:\.\d+)*)(?:-(.*))?$/i);
+  if (!match) return { generation: "", name: model };
   return {
-    generation: match ? `GPT-${match[1]}` : model,
+    generation: `GPT-${match[1]}`,
     name: match?.[2]?.replace(/(^|-)([a-z])/g, (_, space, letter) => `${space ? " " : ""}${letter.toUpperCase()}`) || "GPT",
   };
 };
@@ -23,8 +23,11 @@ export const dateText = (value) => typeof value === "string" && Number.isFinite(
 export function normalizeRadarSnapshot(data) {
   if (!Array.isArray(data?.rows)) throw new Error("官网 scores.rows 格式已变化");
   const keys = new Set();
-  const rows = data.rows.filter((row) => row && typeof row.model === "string" && targetModel.test(row.model.trim())
-    && typeof row.effort === "string" && row.effort.trim()).map((row) => {
+  const rows = data.rows.map((row) => {
+    if (typeof row?.model !== "string" || !row.model.trim() || row.model.trim().length > 128
+      || typeof row.effort !== "string" || !row.effort.trim() || row.effort.trim().length > 64) {
+      throw new Error("官网模型或档位标识无效");
+    }
     const normalized = {
       model: row.model.trim().toLowerCase(), effort: row.effort.trim().toLowerCase(),
       score150: measurement(row.score150), cost_usd: measurement(row.cost_usd),
@@ -52,16 +55,20 @@ export function normalizeRadarSnapshot(data) {
 export function modelsInOrder(rows) {
   const best = new Map();
   for (const row of rows) best.set(row.model, Math.max(best.get(row.model) ?? -1, scored(row) ? row.score150 : -1));
-  const version = (model) => model.match(/^gpt-(\d+)(?:\.(\d+))?/i)?.slice(1).map((part) => Number(part || 0)) || [0, 0];
+  const version = (model) => model.match(/^gpt-(\d+(?:\.\d+)*)/i)?.[1].split(".").map(Number) || [];
   return [...best.keys()].sort((a, b) => {
     const av = version(a), bv = version(b);
-    return bv[0] - av[0] || bv[1] - av[1] || best.get(b) - best.get(a) || a.localeCompare(b);
+    for (let i = 0; i < Math.max(av.length, bv.length); i++) {
+      const diff = (bv[i] ?? 0) - (av[i] ?? 0);
+      if (diff) return diff;
+    }
+    return best.get(b) - best.get(a) || a.localeCompare(b);
   });
 }
 
 export function effortColumns(snapshot) {
   const all = new Set([...snapshot.rows, ...(snapshot.unsupported || [])].map((row) => row.effort));
-  return [...RADAR_EFFORTS, ...[...all].filter((effort) => !RADAR_EFFORTS.includes(effort)).sort()];
+  return [...RADAR_EFFORTS.filter(effort => all.has(effort)), ...[...all].filter((effort) => !RADAR_EFFORTS.includes(effort)).sort()];
 }
 
 export function matrixModels(rows, order = "best") {
@@ -76,16 +83,29 @@ export function matrixModels(rows, order = "best") {
   return models.sort((a, b) => (scores.get(b) ?? -1) - (scores.get(a) ?? -1));
 }
 
+const fixedFloors = [0, 60, 90, 110, 120, 130, 132, 134, 136, 138, 140, 142, 144, 146, 148];
+
 export function scoreHeatmap(rows, mode = "fixed") {
-  const scores = rows.filter(scored).map((row) => row.score150);
-  const relative = mode === "round" && scores.length > 0;
-  const min = relative ? Math.min(...scores) : 0;
-  const max = relative ? Math.max(...scores) : 150;
-  const stops = relative ? Array.from({ length: 6 }, (_, i) => min + (max - min) * (i / 5)) : [0, 60, 90, 110, 130, 150];
+  const scores = mode === "fixed" ? [] : rows.filter(scored).map(row => row.score150).sort((a, b) => a - b);
+  const min = scores[0] ?? 0;
+  const max = scores.at(-1) ?? 150;
+  const lastColor = mode === "range" ? 4 : fixedFloors.length - 1;
+  let floors = fixedFloors;
+  if (mode === "range") {
+    // Gemini uses five equal-width bands.
+    floors = Array.from({ length: 5 }, (_, i) => min + (max - min) * (i / 5));
+  } else if (scores.length) {
+    // Quantile boundaries are observed scores. Keep equal scores in one band.
+    const count = Math.min(scores.length, fixedFloors.length);
+    floors = Array.from({ length: count }, (_, i) => scores[Math.floor(i * scores.length / count)]);
+  }
+  floors = [...new Set(floors)];
+  const last = floors.length - 1;
+  const color = i => last ? Math.round(i * lastColor / last) : Math.floor(lastColor / 2);
   const format = (digits) => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: digits }).format;
   let label = format(2);
-  if (relative && max > min) {
-    const distinct = [...new Set(stops)];
+  if (scores.length && max > min) {
+    const distinct = [...new Set([...floors, max])];
     for (let digits = 3; new Set(distinct.map(label)).size < distinct.length; digits++) {
       if (digits > 12) { label = String; break; }
       label = format(digits);
@@ -93,12 +113,15 @@ export function scoreHeatmap(rows, mode = "fixed") {
   }
   return {
     min: label(min), max: label(max),
-    level: (score) => measurement(score) === null ? undefined
-      : min === max ? 2 : Math.max(0, Math.min(4, stops.findLastIndex((stop) => score >= stop))),
-    bands: min === max ? [{ level: 2, label: `${label(min)} 分` }]
-      : stops.slice(0, -1).map((stop, i) => ({
-        level: i, label: !relative && i === 4 ? `≥ ${label(stop)} 分` : `${label(stop)} – ${i === 4 ? "" : "< "}${label(stops[i + 1])} 分`,
-      })),
+    level: score => measurement(score) === null ? undefined
+      : color(Math.max(0, floors.findLastIndex(floor => score >= floor))),
+    bands: floors.map((floor, i) => ({
+      level: color(i),
+      floor,
+      label: i < last ? `${label(floor)} – < ${label(floors[i + 1])} 分`
+        : !scores.length ? `≥ ${label(floor)} 分`
+        : floor === max ? `${label(max)} 分` : `${label(floor)} – ${label(max)} 分`,
+    })),
   };
 }
 
